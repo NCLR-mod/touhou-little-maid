@@ -1,0 +1,28 @@
+[package]
+name = "ysm-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the YSM (.ysm) container: decrypt V1/V2/V3"
+
+[lib]
+name = "ysm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ysm-decrypt"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+aes = "0.8"
+cbc = "0.1"
+md-5 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+cityhash-rs = "1"
+ruzstd = "0.7"
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "bmp"] }
+
+[dev-dependencies]
+sha2 = "0.10"

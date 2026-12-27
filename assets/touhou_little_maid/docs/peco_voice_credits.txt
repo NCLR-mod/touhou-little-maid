@@ -1,0 +1,1 @@
+Original bundled littlemaid_peco sound pack, extracted from user-supplied Touhou Little Maid 1.5.4. Voice: 秋野かえで (CV), Tamemaru. Source: https://booth.pm/ja/items/1903163. Included idle, hurt, death, tame variants. Original sound attribution retained.

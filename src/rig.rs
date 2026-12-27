@@ -1,0 +1,315 @@
+// Skeletal animation playback of the supplied Taisho Blockbench asset.
+use mod_api::*;
+use std::sync::{Arc,Mutex};
+use std::sync::atomic::{AtomicU32,Ordering};
+
+static ATTACK_SEQ:AttachmentType<i32>=AttachmentType{
+ namespace:"touhou_little_maid",name:"attack_animation",default:||0,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{
+  encode:|v|Ok([("sequence".into(),Tag::Int(*v))].into()),
+  decode:|d|match d.get(&"sequence".into()){Some(Tag::Int(v))=>Ok(*v),_=>Err(AttachmentError::Decode)}
+ })
+};
+static CLIENT_TICK:AtomicU32=AtomicU32::new(0);
+static ATTACKS:Mutex<Option<std::collections::HashMap<u32,(i32,u32)>>>=Mutex::new(None);
+pub fn attack(host:&mut dyn ServerHost,e:EntityRef){
+ if let Some(l)=host.living(e){let _=l.swing(host,Hand::Main,true);}
+ let holder=Holder::Entity(e.id());
+ let seq=ATTACK_SEQ.get_existing(host,holder).ok().flatten().unwrap_or(0).wrapping_add(1);
+ let _=ATTACK_SEQ.set(host,holder,if seq==0{1}else{seq});
+}
+fn attack_weight(id:u32,partial:f32)->f32{
+ let tick=CLIENT_TICK.load(Ordering::Relaxed);
+ let map=ATTACKS.lock().unwrap_or_else(|e|e.into_inner());
+ let Some((_,start))=map.as_ref().and_then(|m|m.get(&id))else{return 0.};
+ let t=tick.wrapping_sub(*start) as f32+partial;
+ if t<2.{smooth(t/2.)}else if t<5.{1.-0.45*smooth((t-2.)/3.)}
+ else if t<9.{0.55*(1.-smooth((t-5.)/4.))}else{0.}
+}
+
+
+struct Bone { name:&'static str, offset:[f32;3], base:[f32;3],mesh:i32,end:usize }
+struct Key { t:f32,pre:[f32;3],post:[f32;3],interp:u8 }
+struct Track { bone:usize,channel:u8,keys:&'static [Key] }
+struct Clip { length:f32,looping:bool,tracks:&'static [Track] }
+#[path="anim_data.rs"] mod data;
+use data::{BONES,CLIPS,MODEL_NAMES};
+const N:usize=BONES.len();
+const IDLE:usize=0; const WALK:usize=1; const RUN:usize=2; const HURT:usize=3; const DEATH:usize=4; const SIT:usize=5; const SLEEP:usize=6; const SNEAK:usize=7; const SWIM:usize=8;
+#[derive(Clone,Copy)]
+struct Joint { pos:[f32;3],rot:[f32;3],scale:[f32;3] }
+const IDENTITY:Joint=Joint{pos:[0.;3],rot:[0.;3],scale:[1.;3]};
+type Frame=[Joint;N];
+static MODELS:Mutex<Option<Arc<Vec<ModelRef>>>>=Mutex::new(None);
+struct History { age:f32,red:bool,hurt:f32,pose:Pose,pose_start:f32,frame:Frame }
+static HISTORY:Mutex<Option<Vec<(u32,History)>>>=Mutex::new(None);
+pub fn names()->impl Iterator<Item=String> {MODEL_NAMES.iter().map(|n|format!("touhou_little_maid:maid/{n}"))}
+pub fn refresh(host:&dyn ClientHost) {
+    let handles:Option<Vec<_>>=names().map(|n|host.render_assets().model(&Identifier::parse_namespaced(&n)?).ok()).collect();
+    *MODELS.lock().unwrap_or_else(|e|e.into_inner())=handles.map(Arc::new);
+    HISTORY.lock().unwrap_or_else(|e|e.into_inner()).take();
+}
+pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
+pub fn prune(seen:&std::collections::HashSet<u32>) {
+    if let Some(history)=HISTORY.lock().unwrap_or_else(|e|e.into_inner()).as_mut() {history.retain(|(id,_)|seen.contains(id));}
+}
+fn sample(keys:&[Key],t:f32)->[f32;3] {
+    if t<keys[0].t{return keys[0].pre;}
+    let next=keys.partition_point(|k|k.t<=t);
+    if next==keys.len(){return keys[next-1].post;}
+    let a=&keys[next-1]; let b=&keys[next];
+    let p=((t-a.t)/(b.t-a.t).max(0.000001)).clamp(0.,1.);
+    if a.interp==2{return a.post;}
+    if b.interp==1 || a.interp==1 {
+        let p0=if next>1{keys[next-2].post}else{a.post};
+        let p3=if next+1<keys.len(){keys[next+1].pre}else{b.pre};
+        return std::array::from_fn(|i|{
+            let (x,y,z,w)=(p0[i],a.post[i],b.pre[i],p3[i]);
+            0.5*((2.*y)+(-x+z)*p+(2.*x-5.*y+4.*z-w)*p*p+(-x+3.*y-3.*z+w)*p*p*p)
+        });
+    }
+    std::array::from_fn(|i|a.post[i]+(b.pre[i]-a.post[i])*p)
+}
+fn evaluate(index:usize,time:f32)->Frame {
+    let clip=&CLIPS[index];
+    let t=if clip.length<=0.{0.}else if clip.looping{time.rem_euclid(clip.length)}else{time.clamp(0.,clip.length)};
+    let mut pose=[IDENTITY;N];
+    for track in clip.tracks {
+        let x=sample(track.keys,t);
+        let b=&mut pose[track.bone];
+        match track.channel {0=>b.pos=x,1=>b.rot=x,2=>b.scale=x,_=>{}}
+    }
+    pose
+}
+fn mix(a:&mut Frame,b:&Frame,w:f32) {
+    let w=w.clamp(0.,1.);
+    for (a,b) in a.iter_mut().zip(b) {
+        for i in 0..3{
+            a.pos[i]+=(b.pos[i]-a.pos[i])*w;
+            a.rot[i]+=(b.rot[i]-a.rot[i])*w;
+            a.scale[i]+=(b.scale[i]-a.scale[i])*w;
+        }
+    }
+}
+fn smooth(t:f32)->f32 {let t=t.clamp(0.,1.);t*t*(3.-2.*t)}
+fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->Frame {
+    let l=e.living;
+    // The client's animation clock advances even for custom entities whose age is not replicated.
+    let age=clock;
+    let native_speed=l.map_or(0.,|s|s.walk_animation_speed).clamp(0.,1.);
+    let (speed,phase)=motion.map_or((native_speed,l.map_or(0.,|s|s.walk_animation_pos)*0.67/std::f32::consts::TAU),
+        |(speed,phase)|(speed.max(native_speed),phase));
+    let pose=if wait{Pose::Sitting}else{l.map_or(Pose::Standing,|s|s.pose)};
+    let red=l.is_some_and(|v|v.has_red_overlay);
+    let mut map=HISTORY.lock().unwrap_or_else(|e|e.into_inner());
+    let h=map.get_or_insert_with(Vec::new);
+    let idx=h.iter().position(|(id,_)|*id==e.id);
+    let prev=idx.map(|i|&h[i].1).filter(|x|age>=x.age && age-x.age<20.);
+    let pose_start=prev.filter(|x|x.pose==pose).map_or(age,|x|x.pose_start);
+    let hurt=if red && prev.is_none_or(|x|!x.red){age}else{prev.map_or(-100.,|x|x.hurt)};
+    let idle_time=age/20.+(e.id%17) as f32*1.21;
+    let mut frame=evaluate(IDLE,idle_time);
+    let death=l.map_or(0.,|s|s.death_time);
+    if death>0. || pose==Pose::Dying {frame=evaluate(DEATH,death/20.);}
+    else if pose==Pose::Sitting {frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
+    else if pose==Pose::Sleeping {frame=evaluate(SLEEP,(age-pose_start)/20.);}
+    else if pose==Pose::Swimming || l.is_some_and(|s|s.is_in_water) {frame=evaluate(SWIM,age/20.);}
+    else if pose==Pose::Crouching {frame=evaluate(SNEAK,age/20.);}
+    else {
+        let mut walk=evaluate(WALK,phase*CLIPS[WALK].length);
+        mix(&mut walk,&evaluate(RUN,phase*CLIPS[RUN].length),smooth((speed-0.65)/0.30));
+        mix(&mut frame,&walk,smooth(speed/0.60));
+    }
+    let hurt_time=(age-hurt)/20.;
+    if death<=0. && pose!=Pose::Sitting && pose!=Pose::Sleeping && (0.0..0.5).contains(&hurt_time) {
+        // The original one-shot hurt animation is layered and fades back to the locomotion pose.
+        let w=smooth(hurt_time/0.05)*smooth((0.5-hurt_time)/0.1);
+        let hurt_pose=evaluate(HURT,hurt_time);
+        for track in CLIPS[HURT].tracks {
+            let i=track.bone;
+            let (a,b)=match track.channel {0=>(&mut frame[i].pos,hurt_pose[i].pos),1=>(&mut frame[i].rot,hurt_pose[i].rot),_=>(&mut frame[i].scale,hurt_pose[i].scale)};
+            for k in 0..3{a[k]+=(b[k]-a[k])*w;}
+        }
+    }
+    if pose!=Pose::Sleeping && death<=0. {
+        let swing=attack_weight(e.id,e.partial);
+        if !wait && swing>0. {
+            for (i,b) in BONES.iter().enumerate(){
+                match b.name {
+                    "RightArm"=>{frame[i].rot[0]-=105.*swing;frame[i].rot[1]-=14.*swing;},
+                    "RightForeArm"=>{frame[i].rot[0]-=18.*swing;},
+                    "UpperBody"=>{frame[i].rot[1]+=14.*swing;},
+                    _=>{}
+                }
+            }
+        }
+        let pitch=l.map_or(e.pitch,|s|s.x_rot);
+        let yaw=l.map_or(0.,|s|s.y_rot);
+        for (i,b) in BONES.iter().enumerate(){
+            if b.name=="AllHead" {frame[i].rot[0]+=pitch.clamp(-50.,50.);frame[i].rot[1]-=yaw.clamp(-80.,80.);}
+            // The source model's eyes are independent, allowing the original-scale face to blink.
+            if b.name=="LeftEyelid" || b.name=="RightEyelid" {
+                let blink=(age+(e.id%13) as f32).rem_euclid(65.);
+                let amount=if blink>60.{((blink-62.5).abs()/2.5).max(0.12)}else{1.};
+                frame[i].scale[1]*=amount;
+            }
+        }
+    }
+    if let Some(prev)=prev {
+        // 0.10 s critically smooth interpolation across changing native poses.
+        let dt=(age-prev.age).max(0.);
+        if dt>0. {let mut old=prev.frame;mix(&mut old,&frame,1.-(-dt/1.5).exp());frame=old;}
+    }
+    let history=History{age,red,hurt,pose,pose_start,frame};
+    if let Some(i)=idx {h[i].1=history;} else {if h.len()>=256{h.swap_remove(0);}h.push((e.id,history));}
+    frame
+}
+fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;6],id:u32,draw:&mut dyn BlockEntityDrawContext)->Result<(),ModelError>{
+    let b=&BONES[i];let j=frame[i];
+    if j.scale.iter().any(|x|x.abs()<0.00001){return Ok(());}
+    draw.push();
+    let offset=std::array::from_fn(|x|b.offset[x]+j.pos[x]);
+    if offset!=[0.;3]{draw.translate(offset);}
+    let angle:[f32;3]=std::array::from_fn(|x|b.base[x]+j.rot[x]);
+    for (axis,dir) in [(2,[0.,0.,1.]),(1,[0.,1.,0.]),(0,[1.,0.,0.])]{
+        if angle[axis].abs()>0.00001{draw.rotate_about(dir,angle[axis],[0.;3]);}
+    }
+    if j.scale!=[1.;3]{draw.scale(j.scale);}
+    let mut result=if b.mesh>=0{draw.model(models[b.mesh as usize],0xFFFFFFFF)}else{Ok(())};
+    if result.is_ok() {
+        armor(b.name,id,draw);
+        let held=match b.name {
+            "RightHand"=>gear[4].as_ref().map(|s|(s,ItemDisplayContext::ThirdPersonRightHand)),
+            "LeftHand"=>gear[5].as_ref().map(|s|(s,ItemDisplayContext::ThirdPersonLeftHand)),
+            
+            _=>None
+        };
+        if let Some((stack,context))=held {
+            draw.push();
+            if b.name=="AllHead" {
+                draw.translate([0.,0.20,0.]);draw.scale([0.625;3]);
+            } else {
+                draw.translate([0.,-0.04,0.]);draw.rotate_about([1.,0.,0.],90.,[0.;3]);
+            }
+            let _=draw.item(stack,context,None,0);
+            draw.pop();
+        }
+    }
+    let mut child=i+1;
+    while child<b.end && result.is_ok(){result=render_node(child,frame,models,gear,id,draw);child=BONES[child].end;}
+    draw.pop();result
+}
+pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContext)->Option<Result<(),ModelError>> {
+    let handles=MODELS.lock().unwrap_or_else(|e|e.into_inner()).clone()?;
+    let clock=draw.animation_time() as f32;
+    let motion=motion(e.id,e.partial);
+    let gear=GEAR.lock().unwrap_or_else(|e|e.into_inner()).as_ref()
+        .and_then(|g|g.get(&e.id)).cloned().unwrap_or_else(||std::array::from_fn(|_|None));
+    let pose=compute(e,wait,clock,motion);
+    let body=e.living.map_or(e.yaw,|s|s.body_rot);
+    draw.translate([0.,0.001,0.]);
+    draw.rotate_about([0.,1.,0.],-body,[0.;3]);
+    Some(render_node(0,&pose,&handles,&gear,e.id,draw))
+}
+// NCLR stock standard library link.
+
+// Position sampling supplies locomotion when a custom entity has no vanilla limb animation.
+struct Motion {pos:[f64;3],phase:f32,previous_phase:f32,speed:f32,previous_speed:f32}
+static MOTION:Mutex<Option<std::collections::HashMap<u32,Motion>>>=Mutex::new(None);
+static GEAR:Mutex<Option<std::collections::HashMap<u32,[Option<ItemStack>;6]>>>=Mutex::new(None);
+pub(super) fn motion(id:u32,partial:f32)->Option<(f32,f32)> {
+    let m=MOTION.lock().unwrap_or_else(|e|e.into_inner());
+    let v=m.as_ref()?.get(&id)?;
+    let a=partial.clamp(0.,1.);
+    Some((v.previous_speed+(v.speed-v.previous_speed)*a,v.previous_phase+(v.phase-v.previous_phase)*a))
+}
+pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>) {
+    let tick=CLIENT_TICK.fetch_add(1,Ordering::Relaxed).wrapping_add(1);
+    {
+    let mut attacks=ATTACKS.lock().unwrap_or_else(|e|e.into_inner());
+    let attacks=attacks.get_or_insert_with(std::collections::HashMap::new);
+    attacks.retain(|id,_|seen.contains(id));
+    for &id in seen {
+        if let Ok(Some(seq))=ATTACK_SEQ.get_existing(host,Holder::Entity(id)){
+            if seq!=0 && attacks.get(&id).is_none_or(|(old,_)|*old!=seq){attacks.insert(id,(seq,tick));}
+        }
+    }
+    }
+    let mut motion=MOTION.lock().unwrap_or_else(|e|e.into_inner());
+    let m=motion.get_or_insert_with(std::collections::HashMap::new);
+    m.retain(|id,_|seen.contains(id));
+    let mut gear=GEAR.lock().unwrap_or_else(|e|e.into_inner());
+    let g=gear.get_or_insert_with(std::collections::HashMap::new);
+    g.retain(|id,_|seen.contains(id));
+    let mut armor=ARMOR.lock().unwrap_or_else(|e|e.into_inner());
+    let a=armor.get_or_insert_with(std::collections::HashMap::new);
+    a.retain(|id,_|seen.contains(id));
+    for &id in seen {
+        let Some(e)=host.entity(id)else{continue};
+        if let Some(pos)=e.position(host) {
+            let v=m.entry(id).or_insert(Motion{pos,phase:0.,previous_phase:0.,speed:0.,previous_speed:0.});
+            let distance=((pos[0]-v.pos[0]).powi(2)+(pos[2]-v.pos[2]).powi(2)).sqrt() as f32;
+            v.previous_speed=v.speed;v.previous_phase=v.phase;
+            let target=if distance>2.{0.}else{(distance*4.).clamp(0.,1.)};
+            v.speed+=(target-v.speed)*0.45;
+            v.phase+=if distance>2.{0.}else{distance*2.8};
+            v.pos=pos;
+        }
+        if let Some(l)=host.living(e) {
+            let equipment=[l.equipment(host,EquipmentSlot::Head),l.equipment(host,EquipmentSlot::Chest),
+                l.equipment(host,EquipmentSlot::Legs),l.equipment(host,EquipmentSlot::Feet),
+                l.equipment(host,EquipmentSlot::MainHand),l.equipment(host,EquipmentSlot::OffHand)];
+            a.insert(id,std::array::from_fn(|i|equipment[i].as_ref().and_then(|s|armor_material(host,s))));
+            g.insert(id,equipment);
+        }
+    }
+}
+
+// Fitted armor pieces follow the same bone transforms as the original model.
+#[derive(Clone)]
+struct ArmorMaterial {texture:String,leggings:String}
+static ARMOR:Mutex<Option<std::collections::HashMap<u32,[Option<ArmorMaterial>;4]>>>=Mutex::new(None);
+fn armor(name:&str,id:u32,draw:&mut dyn BlockEntityDrawContext) {
+    let (slot,part,scale)=match name {
+        "AllHead"=>(0,0,[0.94,0.88,0.88]),
+        "UpperBody"=>(1,1,[0.60,0.38,0.68]),
+        "LeftArm"|"RightArm"=>(1,2,[0.53,0.34,0.53]),
+        "LeftLeg"|"RightLeg"=>(2,3,[0.62,0.40,0.62]),
+        "LeftLowerLeg"|"RightLowerLeg"=>(2,3,[0.62,0.42,0.62]),
+        "LeftFoot"|"RightFoot"=>(3,4,[0.65,0.45,0.65]),
+        _=>return
+    };
+    let materials=ARMOR.lock().unwrap_or_else(|e|e.into_inner());
+    let Some(mat)=materials.as_ref().and_then(|m|m.get(&id)).and_then(|a|a[slot].as_ref())else{return};
+    static PARTS:std::sync::OnceLock<Vec<ModelPart>>=std::sync::OnceLock::new();
+    let parts=PARTS.get_or_init(||{
+        let mut mesh=MeshDefinition::new();
+        let root=mesh.root();
+        let specs=[
+            ([-4.,-8.,-4.],[8.,8.,8.],[0,0]),
+            ([-4.,-12.,-2.],[8.,12.,4.],[16,16]),
+            ([-2.,0.,-2.],[4.,12.,4.],[40,16]),
+            ([-2.,0.,-2.],[4.,12.,4.],[0,16]),
+            ([-2.,0.,-2.],[4.,6.,4.],[0,16])
+        ];
+        for (i,(origin,size,uv)) in specs.into_iter().enumerate(){
+            mesh.add_or_replace_child(root,&i.to_string(),CubeListBuilder::create().tex_offs(uv[0],uv[1]).add_box(origin,size),PartPose::ZERO);
+        }
+        let baked=LayerDefinition::create(mesh,64,32).bake_root();
+        (0..5).map(|i|baked.get_child(&i.to_string()).unwrap().clone()).collect()
+    });
+    draw.push();
+    // Convert vanilla model coordinates to the upright model's coordinates.
+    draw.scale([scale[0],-scale[1],-scale[2]]);
+    let texture=if slot==2{&mat.leggings}else{&mat.texture};
+    let _=draw.model_part(&parts[part],texture,0xffffff);
+    draw.pop();
+}
+fn armor_material(host:&dyn ClientHost,stack:&ItemStack)->Option<ArmorMaterial> {
+    let id=stack.item().id(host);
+    let name=id.strip_prefix("minecraft:")?;
+    let material=["_helmet","_chestplate","_leggings","_boots"].iter().find_map(|suffix|name.strip_suffix(suffix))?;
+    let material=match material {"golden"=>"gold","turtle"=>"turtle_scute",m=>m};
+    if !matches!(material,"leather"|"chainmail"|"iron"|"gold"|"diamond"|"netherite"|"turtle_scute"|"armadillo"|"copper") {return None}
+    Some(ArmorMaterial{texture:format!("entity/equipment/humanoid/{material}"),leggings:format!("entity/equipment/humanoid_leggings/{material}")})
+}

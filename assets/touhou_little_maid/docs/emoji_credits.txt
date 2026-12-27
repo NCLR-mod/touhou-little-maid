@@ -1,0 +1,1 @@
+Wine Fox stickers: Touhou Little Maid 1.5.4, assets/touhou_little_maid/textures/chat_bubble/maid_emoji, from the supplied upstream mod. Original PNGs preserved. *_cutout are NCLR rendering copies, with the alpha channel thresholded for the world model instance API. No new character artwork.

@@ -1,0 +1,6 @@
+Official Taisho Wine Fox original Blockbench model and texture
+https://github.com/TartaricAcid/WineFoxModel
+Source blob: 3736b3369f1d1f863f1f14f3bb4d73ada66a2bfc
+Original model: 完美冻结; animations: 星屑海螺; model changes: 哥斯拉, 浅陌菌; new texture: 白帆小喵; snow fox texture: 蓝玫瑰; mask: 墨染逝羽; animation optimization: 祸御神; sound/dance: 羊毛; ladder: dqsk_zze.
+CC BY-NC-SA 4.0 https://creativecommons.org/licenses/by-nc-sa/4.0/
+NCLR conversion: uniform scale, baked geometry by joint, original texture unchanged, normal expression, mask off, main limb animation keyframes adapted. For noncommercial use, redistribution under same license. Follow upstream additional terms.
