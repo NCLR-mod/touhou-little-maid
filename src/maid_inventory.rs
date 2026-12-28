@@ -22,6 +22,21 @@ pub fn status_data(host:&dyn Host,stack:&ItemStack,key:&str)->Option<i32>{
 }
 pub static BAG:AttachmentType<StackList<ItemResource>>=AttachmentType{namespace:"touhou_little_maid",name:"maid_storage",default:Vec::new,codec:Some(ITEM_STACKS),copy_on_death:false,sync:false};
 pub static STAND:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"standing",default:||false,codec:Some(AttachmentCodec{encode:|v|Ok([("standing".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"standing".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
+pub static HOME:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"home",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:false,sync:false};
+pub static PICKUP:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"pickup",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("pickup".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"pickup".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
+pub fn pickup(h:&mut dyn ServerHost,id:u32)->bool{PICKUP.get_existing(h,Holder::Entity(id)).ok().flatten().unwrap_or(true)}
+pub fn home(h:&mut dyn ServerHost,e:EntityRef)->Option<[f64;3]>{
+ let d=HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten()?;
+ if super::maid_items::str_tag(&d,"dimension")!=e.level(h).and_then(|l|l.dimension().id(h)){return None}
+ Some(["x","y","z"].map(|k|super::maid_items::int_tag(&d,k).unwrap_or(0) as f64+0.5))
+}
+pub fn toggle_home(h:&mut dyn ServerHost,e:EntityRef)->bool{
+ let holder=Holder::Entity(e.id());if home(h,e).is_some(){let _=HOME.set(h,holder,Compound::new());return false}
+ let (Some(p),Some(dim))=(e.block_position(h),e.level(h).and_then(|l|l.dimension().id(h)))else{return false};
+ let d=[("dimension".into(),Tag::String(dim.as_str().into())),("x".into(),Tag::Int(p[0])),("y".into(),Tag::Int(p[1])),("z".into(),Tag::Int(p[2]))].into();
+ HOME.set(h,holder,d).is_ok()
+}
+pub fn home_allows(home:Option<[f64;3]>,p:[f64;3])->bool{home.is_none_or(|a|(0..3).map(|i|(p[i]-a[i]).powi(2)).sum::<f64>()<=256.)}
 pub fn standing(host:&mut dyn ServerHost,id:u32)->bool{STAND.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(false)}
 fn storage_capacity(host:&dyn Host,stack:&ItemStack)->usize{
  for (name,n) in [("touhou_little_maid:maid_backpack_small",12),("touhou_little_maid:maid_backpack_middle",24),("touhou_little_maid:maid_backpack_big",36),("touhou_little_maid:crafting_table_backpack",18),("touhou_little_maid:furnace_backpack",18)] {if Identifier::parse_namespaced(name).and_then(|k|host.item_key(&k))==Some(stack.item()){return n;}} 0
@@ -61,7 +76,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected
  if let Ok(data)=storage(host,id){
    out[BACKPACK]=peek(&data,PACK_INDEX);
    let pack=peek(&data,PACK_INDEX);
-   let cap=pack.as_ref().map_or(0,|s|capacity(host,s));
+   let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
    let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));
    for i in 0..cap{out[6+i]=if ender{ender_slot(host,owner,i)}else{peek(&data,i)};}
    for i in 0..6{let n=page*6+i;if n<bauble_limit(favor(host,id)){out[48+i]=peek(&data,BAUBLE_INDEX+n);}}
@@ -79,6 +94,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected
   let work=work_mode(host,id);
   let mut data:Compound=[("work".into(),Tag::Int(work as i32)),("favor".into(),Tag::Int(points)),("page".into(),Tag::Int(page as i32)),("selected".into(),Tag::Int(selected.map_or(-1,|i|i as i32)))].into();
   data.insert("view".into(),Tag::Int(view as i32));
+  data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));
   if work==21 {data.insert("board".into(),Tag::String(super::maid_board::board(host,id).as_str().into()));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
@@ -205,7 +221,7 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
  let id=e.id();
  let Ok(mut data)=storage(host,id)else{return selected};
  let pack=peek(&data,PACK_INDEX);
- let cap=pack.as_ref().map_or(0,|s|capacity(host,s));
+ let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
  let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));
  let limit=bauble_limit(favor(host,id));
  let resolve=|i|slot(menu,uuid,id,i,cap,ender,page,limit,view);
@@ -350,7 +366,7 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
 pub fn eat_from_pack(host:&mut dyn ServerHost,e:EntityRef)->bool{
  if !needs_healing(host,e){return false}
  let Ok(mut data)=storage(host,e.id())else{return false};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  for i in 0..cap {
   let Some(stack)=peek(&data,i)else{continue};
   let Some(n)=food_value(host,&stack)else{continue};
@@ -397,12 +413,13 @@ pub fn apply_jizo(host:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->b
 
 /// Collect nearby dropped items with an equipped magnet. Keep overflow in the world.
 pub fn magnet_pickup(host:&mut dyn ServerHost,e:EntityRef) {
- if !has_bauble(host,e.id(),"touhou_little_maid:item_magnet_bauble"){return}
+ if !pickup(host,e.id()){return}
+ let radius=if has_bauble(host,e.id(),"touhou_little_maid:item_magnet_bauble"){6.}else{1.5};
  let Ok(mut data)=storage(host,e.id()) else{return};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  if cap==0{return}
  let (Some(pos),Some(level))=(e.position(host),e.level(host)) else{return};
- let Some(near)=level.entities_in(host,pos.map(|x|x-6.),pos.map(|x|x+6.)) else{return};
+ let Some(near)=level.entities_in(host,pos.map(|x|x-radius),pos.map(|x|x+radius)) else{return};
  for entity in near {
   let Some(item)=host.item_entity(entity) else{continue};
   if item.pickup_delay(host).is_none_or(|n|n>0) || item.target(host).is_some(){continue}
@@ -650,7 +667,7 @@ pub fn attacking(host:&mut dyn ServerHost,id:u32)->bool{ATTACK.get_existing(host
 /// Store harvested items in the equipped backpack, returning any overflow.
 pub fn store_loot(host:&mut dyn ServerHost,e:EntityRef,stack:ItemStack)->Option<ItemStack> {
  let Ok(mut data)=storage(host,e.id())else{return Some(stack)};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  if cap==0{return Some(stack)}
  let resource=ItemResource::of(&stack);
  let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
@@ -686,13 +703,13 @@ pub fn work_mode(host:&mut dyn ServerHost,id:u32)->usize {
 
 pub fn pack_has(host:&mut dyn ServerHost,id:u32,name:&str)->bool {
  let Ok(data)=storage(host,id)else{return false};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  (0..cap).any(|i|peek(&data,i).is_some_and(|s|s.item().id(host)==name))
 }
 
 pub fn pack_take_one(host:&mut dyn ServerHost,id:u32,name:&str)->Option<ItemStack> {
  let mut data=storage(host,id).ok()?;
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  for i in 0..cap {
   let Some(s)=peek(&data,i)else{continue};
   if s.item().id(host)!=name{continue}
@@ -707,7 +724,7 @@ pub fn pack_take_one(host:&mut dyn ServerHost,id:u32,name:&str)->Option<ItemStac
 
 pub fn pack_food(host:&mut dyn ServerHost,id:u32)->Option<(String,i32,f32)> {
  let data=storage(host,id).ok()?;
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(host,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  for i in 0..cap {
   let Some(stack)=peek(&data,i)else{continue};
   let Some(n)=food_value(host,&stack)else{continue};
@@ -723,7 +740,7 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
  use super::maid_items::{sub,str_tag,int_tag};
  let limit=bauble_limit(favor(h,e.id()));
  let Ok(data)=storage(h,e.id())else{return};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(0,|s|storage_capacity(h,s));
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(h,s));
  if cap==0{return}
  let Some(at)=e.position(h)else{return};
  for i in BAUBLE_INDEX..BAUBLE_INDEX+limit{

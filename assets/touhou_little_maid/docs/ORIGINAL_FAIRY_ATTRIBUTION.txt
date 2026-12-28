@@ -1,0 +1,5 @@
+Original new_maid_fairy Bedrock model and maid_fairy_0 texture:
+Copyright (c) 2019-2025 tartaric_acid / Touhou Little Maid contributors.
+Source: https://github.com/TartaricAcid/TouhouLittleMaid/tree/1.20/src/main/resources/assets/touhou_little_maid
+Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/); see ORIGINAL_FAIRY_LICENSE.txt.
+Converted model meshes are distributed under the same license. Geometry rendered at NCLR scale; texture unchanged.

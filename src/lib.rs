@@ -1,6 +1,8 @@
 mod give;
 mod altar;
+mod altar_recipes;
 mod fairy;
+mod gift_box;
 mod log;
 mod range;
 mod maid_items;
@@ -342,10 +344,14 @@ impl Hooks for MaidPort {
         for name in PARTS { event.models.push(format!("touhou_little_maid:maid/{name}")); }
         event.models.extend(rig::names());
         event.models.extend(speech::models());
+        event.models.extend(fairy::models());
+        event.models.extend(gift_box::models());
     }
 
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut RegisterEntityRenderersEvent<'_>) {
         event.renderers.register(MAID.into(), Arc::new(WineFoxRenderer));
+        event.renderers.register(fairy::FAIRY.into(),Arc::new(fairy::FairyRenderer));
+        event.renderers.register(gift_box::KIND.into(),Arc::new(gift_box::Renderer));
     }
 
     fn model_baking_completed(&self, host: &mut dyn ClientHost, _: &mut ModelBakingCompletedEvent) {
@@ -353,12 +359,16 @@ impl Hooks for MaidPort {
         refresh_model(host);
         rig::refresh(host);
         speech::refresh(host);
+        fairy::refresh(host);
+        gift_box::refresh(host);
     }
 
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
         refresh_model(host);
         rig::refresh(host);
         speech::refresh(host);
+        fairy::refresh(host);
+        gift_box::refresh(host);
     }
 
     fn client_resources_reloaded(&self, host: &mut dyn ClientHost, _: &mut ClientResourcesReloadedEvent) {
@@ -366,6 +376,8 @@ impl Hooks for MaidPort {
         refresh_model(host);
         rig::refresh(host);
         speech::refresh(host);
+        fairy::refresh(host);
+        gift_box::refresh(host);
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
@@ -501,6 +513,7 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
+        if event.kind==gift_box::KIND{if let Some(e)=host.entity(event.entity.into()){gift_box::join(host,e);}return Flow::Continue;}
         if event.kind==fairy::FAIRY {if let Ok(id)=u32::try_from(event.entity){if let Some(e)=host.entity(id){fairy::join(host,e);}}return Flow::Continue;}
         let maid = maid_here(host, event.kind, event.entity.into());
         if JOIN_LOG.fetch_add(1, Relaxed) < 30 {
@@ -514,6 +527,7 @@ impl Hooks for MaidPort {
             && let Some(mob) = host.mob(entity)
         {
             mob.set_persistence_required(host);
+            let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
             for g in mob.goals(host).unwrap_or_default(){let _=mob.remove_goal(host,g.id);}
             for g in mob.target_goals(host).unwrap_or_default(){let _=mob.remove_target_goal(host,g.id);}
@@ -570,6 +584,7 @@ impl Hooks for MaidPort {
         if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
         let Some(dim)=event.level.dimension().id(host) else{return;};
         fairy::tick(host,event.level);
+        gift_box::tick_level(host,event.level);
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
         for (uuid,session) in &active {
@@ -657,6 +672,9 @@ impl Hooks for MaidPort {
             if active.values().any(|m|m.entity==entity) { mob.stop(host); continue; }
             if maid_items::scheduled(host,event.level,entity){continue;}
             let work=maid_inventory::work_mode(host,entity.id());
+            let home=maid_inventory::home(host,entity);
+            if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
+
             if work==20 && maid_work::ready(host,entity,work) && entity.fire_ticks(host).is_some_and(|n|n>0) {let _=entity.extinguish_fire(host);}
             if work==16 {let _=maid_animals::feed_owner(host,entity,owner);}
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
@@ -667,7 +685,7 @@ impl Hooks for MaidPort {
                 let mut target=targets.get(&entity.id()).copied().filter(|e|host.entity(e.id())==Some(*e)&&e.level(host)==entity.level(host)&&maid_animals::eligible(host,entity,*e,work));
                 let time=event.level.game_time(host).unwrap_or(0);
                 if target.is_none() && (time/10+entity.id() as i64).rem_euclid(4)==0 {
-                    target=maid_animals::find(host,event.level,entity,work);
+                    target=maid_animals::find(host,event.level,entity,work).filter(|e|e.position(host).is_some_and(|p|maid_inventory::home_allows(home,p)));
                 }
                 if let Some(t)=target {
                     targets.insert(entity.id(),t);
@@ -687,7 +705,7 @@ impl Hooks for MaidPort {
                 let mut target=targets.get(&entity.id()).copied().filter(|p|maid_work::valid(host,event.level,*p,work));
                 let time=event.level.game_time(host).unwrap_or(0);
                 if target.is_none() && (time/10+entity.id() as i64).rem_euclid(4)==0 {
-                    if let Some(at)=entity.position(host){target=maid_work::find(host,event.level,entity,at,work);}
+                    if let Some(at)=entity.position(host){target=maid_work::find(host,event.level,entity,at,work).filter(|p|maid_inventory::home_allows(home,p.map(|x|x as f64+0.5)));}
                 }
                 if let Some(p)=target {
                     targets.insert(entity.id(),p);
@@ -727,7 +745,7 @@ impl Hooks for MaidPort {
                             let free=event.level.block(host,p).is_some_and(|b|b.id(host)=="minecraft:air");
                             if floor_ok&&free {spot=Some([p[0] as f64+0.5,p[1] as f64,p[2] as f64]);break}
                         }
-                        if let Some(s)=spot {mob.move_to(host,s,0.45);}
+                        if let Some(s)=spot.filter(|p|maid_inventory::home_allows(home,*p)){mob.move_to(host,s,0.45);}
                     }
                 }
             }
@@ -735,13 +753,17 @@ impl Hooks for MaidPort {
             if (if ranged {range::ready(host,entity,work)}else{work==23 || maid_inventory::attacking(host,entity.id())}) &&
              combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()) {continue;}
             if maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).ok().flatten().is_some_and(|d|maid_items::str_tag(&d,"dimension")==event.level.dimension().id(host)){mob.stop(host);continue;}
+            if home.is_some(){if !maid_work::block_mode(work){mob.stop(host);}continue;}
             let Some(player)=host.player(owner) else{continue;};
             if player.level(host)!=entity.level(host){continue;}
             let (Some(at),Some(to))=(entity.position(host),player.entity().position(host))else{continue;};
             let dist=(at[0]-to[0]).powi(2)+(at[1]-to[1]).powi(2)+(at[2]-to[2]).powi(2);
             if dist<=4. {mob.stop(host);}
-            else if dist>9. && dist<1024. {mob.move_to(host,to,0.5);}
-            else if dist>=1024. {mob.stop(host);}
+            else if dist>9. && dist<144. {mob.move_to(host,to,0.5);}
+            else if dist>=144. {
+                let t=to.map(|v|v.floor() as i32);
+                for (dx,dz) in [(2,0),(-2,0),(0,2),(0,-2),(3,3)]{let p=[t[0]+dx,t[1],t[2]+dz];if event.level.is_loaded(host,p)&&event.level.block_face_sturdy(host,[p[0],p[1]-1,p[2]],BlockFace::Up,SupportType::Full)==Some(true)&&(0..2).all(|dy|event.level.block(host,[p[0],p[1]+dy,p[2]]).is_some_and(|b|b.id(host)=="minecraft:air")){let _=entity.teleport_to(host,[p[0]as f64+0.5,p[1]as f64,p[2]as f64+0.5],None);let _=entity.reset_fall_distance(host);break}}
+            }
         }
     }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent) {
@@ -786,6 +808,13 @@ impl Hooks for MaidPort {
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&(0..=1).contains(&event.button){
+             if event.button==0 {let enabled=maid_inventory::toggle_home(host,session.entity);if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(if enabled{"家园模式已开启"}else{"已切换为跟随模式"}));}}
+             else {let enabled=!maid_inventory::pickup(host,id);let _=maid_inventory::PICKUP.set(host,Holder::Entity(id),enabled);if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(if enabled{"拾取掉落物已开启"}else{"拾取掉落物已关闭"}));}}
+             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
+             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
+
           // 潜行左键点背包槽：有专用界面的背包打开对应设备页。
           if event.mode==2 && event.button==0 && index==maid_inventory::BACKPACK {
             let view=maid_inventory::device(host,id);
@@ -887,6 +916,7 @@ impl Hooks for MaidPort {
         let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);
         let _=host.menu_set_items(event.uuid,event.window,items);
     }
+    fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{range::impact(h,e)}
     fn living_drops(&self,host:&mut dyn ServerHost,event:&mut LivingDropsEvent<'_>)->Flow{
         if event.kind==MAID{maid_inventory::drop_storage(host,event.entity,event.drops);}
         Flow::Continue
@@ -914,6 +944,10 @@ impl Hooks for MaidPort {
         if menus.get(&event.uuid).is_some_and(|s|s.window==event.window){menus.remove(&event.uuid);}
     }
     fn entity_interact(&self, mut side: HostSide<'_>,event:&mut EntityInteractEvent<'_>)->Option<InteractionResult>{
+        if event.kind==gift_box::KIND{
+            if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){gift_box::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
+            return Some(InteractionResult::Consume);
+        }
         let mut maid = event.kind == MAID;
         if let HostSide::Server(ref mut h)=side {
             maid = maid_here(*h, event.kind, u32::try_from(event.entity).unwrap_or(u32::MAX));
@@ -986,7 +1020,7 @@ impl Hooks for MaidPort {
 
 // Attack only known hostile mobs. Never target players, other maids or livestock.
 fn hostile(kind:&str)->bool {
- matches!(kind,"minecraft:zombie"|"minecraft:skeleton"|"minecraft:creeper"|"minecraft:spider"|"minecraft:cave_spider"|"minecraft:husk"|"minecraft:stray"|"minecraft:drowned"|"minecraft:slime"|"minecraft:witch"|"minecraft:phantom"|"minecraft:pillager"|"minecraft:vindicator"|"minecraft:ravager"|"minecraft:enderman"|"minecraft:zombie_villager"|"minecraft:blaze"|"minecraft:ghast"|"minecraft:magma_cube"|"minecraft:wither_skeleton"|"minecraft:silverfish"|"minecraft:shulker"|"minecraft:guardian"|"minecraft:bogged"|"minecraft:breeze")
+ matches!(kind,fairy::FAIRY|"minecraft:evoker"|"minecraft:vex"|"minecraft:warden"|"minecraft:wither"|"minecraft:elder_guardian"|"minecraft:zoglin"|"minecraft:piglin_brute"|"minecraft:zombie"|"minecraft:skeleton"|"minecraft:creeper"|"minecraft:spider"|"minecraft:cave_spider"|"minecraft:husk"|"minecraft:stray"|"minecraft:drowned"|"minecraft:slime"|"minecraft:witch"|"minecraft:phantom"|"minecraft:pillager"|"minecraft:vindicator"|"minecraft:ravager"|"minecraft:enderman"|"minecraft:zombie_villager"|"minecraft:blaze"|"minecraft:ghast"|"minecraft:magma_cube"|"minecraft:wither_skeleton"|"minecraft:silverfish"|"minecraft:shulker"|"minecraft:guardian"|"minecraft:bogged"|"minecraft:breeze")
 }
 fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128,work:usize,fx:Option<ParticleKey>,sweep_fx:Option<ParticleKey>)->bool {
  let guard=work==23;let ranged=(4..=7).contains(&work);let mut shots=Vec::new();

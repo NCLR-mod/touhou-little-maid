@@ -16,3 +16,10 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
   with full health, does not duplicate equipment. Original grave, owner-controlled bag recovery, shrine,
   full altar recipe library, home and pickup toggles, skin selector and chair/cushion remain gaps.
 - Original work modes not locked by affection. Remove artificial gating; keep existing additional cook/brew.
+
+## Second pass
+- Restored 28 exact additional original altar recipes for registered items, preserving original P costs and ingredient counts (vanilla-equivalent Forge tags; no unsupported tag host calls).
+- Summoning now produces the original licensed cake box visual with multi-click opening and delayed stage completion; fairy now uses original licensed new_maid_fairy Bedrock cuboid texture/geometry converted into animated wing OBJ meshes. Vex remains the movement template only.
+- Added home radius / follow toggle and pickup toggle, passive 9-slot inventory without a backpack, reserved existing expanded backpack indices for compatibility; native ground equip disabled. Home state and pickup preserved in portable slabs; distance-follow teleport seeks safe loaded blocks.
+- Bow, arrow crossbow, trident and maid danmaku now use physical engine projectiles rather than immediate damage, with friendly-impact protection. Firework crossbow remains a simplified effect. Existing fishing/work, affection, cook/brew, GUI and assets retained.
+- Remaining parity work: 45-slot full backpack migration, altar floating item display, shrine/grave recovery, true PowerPoint orb pickup, fairy spawn/variants, rideable cushion and skin selector. These are not represented as finished.

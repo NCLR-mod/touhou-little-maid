@@ -15,7 +15,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<Option<Request>>=Mutex::new(None);
@@ -195,14 +195,16 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
  let detail=if next.is_empty(){format!("{}/384",favor)}else{format!("{}/384  {next}",favor)};
  label(d,l,91.,199.,&detail,muted);
 
- button(d,l,[90.,211.,34.,15.],l.hit(mouse,[90.,211.,34.,15.]),false,true);label(d,l,96.,214.,"语音",0xffffffff);
+ button(d,l,[90.,211.,22.,15.],l.hit(mouse,[90.,211.,22.,15.]),false,true);label(d,l,92.,214.,"语音",0xffffffff);
+ button(d,l,[113.,211.,23.,15.],l.hit(mouse,[113.,211.,23.,15.]),read("home")==Some(1),true);label(d,l,115.,214.,"家园",0xffffffff);
+ button(d,l,[137.,211.,23.,15.],l.hit(mouse,[137.,211.,23.,15.]),read("pickup")!=Some(0),true);label(d,l,139.,214.,"拾取",0xffffffff);
  label(d,l,169.,6.,&loc(host,"equipment_bag","Equipment / storage"),dark);
  button(d,l,[317.,4.,16.,14.],l.hit(mouse,[317.,4.,16.,14.]),false,true);label(d,l,322.,7.,"×",0xffffffff);
  label(d,l,168.,24.,&loc(host,"accessory","Accessory"),muted);
  label(d,l,168.,34.,&format!("{}/5 >",accessory_page+1),muted);
  if l.hit(mouse,[166.,21.,40.,19.]){tip=Some(vec![Text::literal("左键下一页，右键上一页")]);}
  label(d,l,168.,44.,&loc(host,"equipment","Equipment"),muted);
- let pack=menu.slot(host,inv::BACKPACK).flatten();let cap=pack.as_ref().map_or(0,|s|inv::capacity(host,s));
+ let pack=menu.slot(host,inv::BACKPACK).flatten();let cap=pack.as_ref().map_or(9,|s|inv::capacity(host,s));
  let pack_label=format!("{}/36",cap);
  label(d,l,169.,139.,&pack_label,muted);
  
@@ -373,7 +375,9 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   if l.hit(mouse,[47.,4.,14.,14.]){*page=page.saturating_sub(1);return Flow::Cancel}
   if l.hit(mouse,[62.,4.,14.,14.]){*page=(*page+1).min(pages()-1);return Flow::Cancel}
   if device>0 && l.hit(mouse,[90.,167.,70.,17.]){queue(menu,Action::Device);return Flow::Cancel}
-  if l.hit(mouse,[90.,211.,34.,15.]){queue(menu,Action::Click(inv::VOICE,false));return Flow::Cancel}
+  if l.hit(mouse,[90.,211.,22.,15.]){queue(menu,Action::Click(inv::VOICE,false));return Flow::Cancel}
+  if l.hit(mouse,[113.,211.,23.,15.]){queue(menu,Action::Home);return Flow::Cancel}
+  if l.hit(mouse,[137.,211.,23.,15.]){queue(menu,Action::Pickup);return Flow::Cancel}
   for row in 0..PAGE{let i=*page*PAGE+row;if i<task_total()&&l.hit(mouse,task_rect(row)){
    if (3..=7).contains(&i){queue(menu,Action::Attack(i));}else if super::maid_work::supported(i){queue(menu,Action::Work(i));}else if let Some(action)=task_info(i).2{queue(menu,Action::Click(action,false));}return Flow::Cancel
   }}
@@ -394,6 +398,6 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).take()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 

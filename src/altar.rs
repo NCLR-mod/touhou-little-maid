@@ -7,7 +7,7 @@ const POSTS:[[i32;2];6]=[[0,2],[7,2],[0,5],[7,5],[2,7],[5,7]];
 const COMMON:[&str;5]=["minecraft:lapis_lazuli","minecraft:gold_ingot","minecraft:redstone","minecraft:iron_ingot","minecraft:coal"];
 pub static POWER:AttachmentType<i32>=AttachmentType{namespace:"touhou_little_maid",name:"power_points_hundredths",default:||0,codec:Some(AttachmentCodec{encode:|n|Ok([("power".into(),Tag::Int(*n))].into()),decode:|d| match d.get(&"power".into()){Some(Tag::Int(n))=>Ok((*n).clamp(0,500)),_=>Err(AttachmentError::Decode)}}),copy_on_death:true,sync:true};
 static ALTAR:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"altar_escrow",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:true,sync:false};
-pub fn points(h:&dyn Host,u:u128)->i32{POWER.get_existing(h,Holder::Player(u)).ok().flatten().unwrap_or(0).clamp(0,500)}
+pub fn points(h:&mut dyn ServerHost,u:u128)->i32{POWER.get_existing(h,Holder::Player(u)).ok().flatten().unwrap_or(0).clamp(0,500)}
 fn msg(h:&mut dyn ServerHost,p:PlayerRef,s:impl Into<String>){let _=p.action_bar(h,Text::literal(s.into()));}
 fn at(core:[i32;3],r:i32,x:i32,y:i32,z:i32)->[i32;3]{let (x,z)=(x-4,z);let (dx,dz)=match r.rem_euclid(4){0=>(x,z),1=>(-z,x),2=>(-x,-z),_=>(z,-x)};[core[0]+dx,core[1]+y-3,core[2]+dz]}
 fn is_log(k:&str)->bool{k.ends_with("_log")||k.ends_with("_wood")||k.ends_with("_stem")||k.ends_with("_hyphae")}
@@ -40,9 +40,21 @@ fn recipe(ids:&[String])->Option<bool>{
 fn craft(h:&mut dyn ServerHost,l:LevelRef,p:PlayerRef,d:&Compound,core_pos:[i32;3],r:i32)->bool{
  let all:Vec<_>=(0..6).filter_map(|i|slot(h,d,i)).collect();
  let ids:Vec<_>=all.iter().map(|s|s.item().id(h)).collect();
- let Some(revive)=recipe(&ids)else{if all.len()==6{msg(h,p,"祭坛材料不匹配：钻石（或胶片）、青金石、金锭、红石、铁锭、煤炭各一。");}return false};
+ let summon=recipe(&ids);
+ let item=super::altar_recipes::lookup(&ids);
+ if summon.is_none()&&item.is_none(){if all.len()==6{msg(h,p,"祭坛材料不匹配，空手右键退回或潜行用御币全部退回。");}return false}
  let before=points(h,p.uuid());
- if before<50{msg(h,p,format!("P 点不足：{:.2}/0.50；材料仍保留。",before as f32/100.));return false}
+ let cost=item.map(|(_,n)|n).unwrap_or(50);
+ if before<cost{msg(h,p,format!("P 点不足：{:.2}/{:.2}；材料仍保留。",before as f32/100.,cost as f32/100.));return false}
+ if let Some((name,_))=item{
+  let (Some(output),Some(dim))=(super::maid_items::new_stack(h,name),l.dimension().id(h))else{return false};
+  let cleared=base(core_pos,r,&dim);
+  let ok=h.transaction(|h,tx|{super::give::give(h,tx,p.uuid(),&output)?;POWER.set(h,Holder::Player(p.uuid()),before-cost).map_err(|_|())?;ALTAR.set(h,Holder::Player(p.uuid()),cleared).map_err(|_|())}).is_ok();
+  if ok{let _=p.entity().play_sound(h,"minecraft:block.enchantment_table.use",0.8,1.2);msg(h,p,format!("祭坛合成：{name}"));}
+  else{msg(h,p,"背包空间不足，材料和 P 点保留。");}
+  return ok
+ }
+ let revive=summon.unwrap_or(false);
  let spawn=at(core_pos,r,4,0,4);
  if !(0..2).all(|y|l.block(h,[spawn[0],spawn[1]+y,spawn[2]]).is_some_and(|b|b.id(h)=="minecraft:air")){msg(h,p,"祭坛中央需要两格空气。");return false}
  let film=if revive{
@@ -57,14 +69,14 @@ fn craft(h:&mut dyn ServerHost,l:LevelRef,p:PlayerRef,d:&Compound,core_pos:[i32;
  let result=h.transaction(|h,_|{
   POWER.set(h,Holder::Player(p.uuid()),before-50).map_err(|_|())?;
   ALTAR.set(h,Holder::Player(p.uuid()),cleared.clone()).map_err(|_|())?;
-  let e=l.spawn_mob(h,MAID,[spawn[0] as f64+0.5,spawn[1] as f64,spawn[2] as f64+0.5],SpawnReason::MobSummoned).ok_or(())?;
+  let e=l.spawn_mob(h,if revive{MAID}else{super::gift_box::KIND},[spawn[0] as f64+0.5,spawn[1] as f64,spawn[2] as f64+0.5],SpawnReason::MobSummoned).ok_or(())?;
   spawned=Some(e);
   if let Some(f)=film.as_ref(){maid_film::restore(h,e,p,f)?;}
   Ok::<(),()>(())
  });
  if result.is_err(){if let Some(e)=spawned{let _=e.discard(h);}msg(h,p,"祭坛召唤失败，材料和 P 点保留。");return false}
  let _=p.entity().play_sound(h,"minecraft:block.enchantment_table.use",0.8,1.2);
- msg(h,p,if revive{"女仆复活成功。"}else{"祭坛召唤成功：使用蛋糕驯服新女仆。"});
+ msg(h,p,if revive{"女仆复活成功。"}else{"祭坛召唤成功：打开蛋糕盒，再用蛋糕驯服女仆。"});
  true
 }
 pub fn click(h:&mut dyn ServerHost,event:&mut RightClickBlockEvent<'_>)->Option<Flow>{
@@ -101,7 +113,7 @@ pub fn click(h:&mut dyn ServerHost,event:&mut RightClickBlockEvent<'_>)->Option<
   let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:p.uuid(),hand:Hand::Main}));
   if h.transaction(|h,tx|{if place.extract(h,tx,&ItemResource::of(s),1)!=1{return Err(())}d.insert(slot_key(i).as_str().into(),Tag::Compound(nbt));ALTAR.set(h,holder,d.clone()).map_err(|_|())}).is_ok(){
    let _=p.entity().play_sound(h,"minecraft:entity.item.pickup",0.5,1.2);
-   if filled(h,&d)==6{craft(h,l,p,&d,c,r);}else{let n=filled(h,&d);msg(h,p,format!("祭坛材料 {n}/6。"));}
+   let n=filled(h,&d);if !craft(h,l,p,&d,c,r)&&n<6{msg(h,p,format!("祭坛材料 {n}/6。"));}
   }
  }
  Some(Flow::Cancel)

@@ -76,3 +76,27 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef){
   }
  }
 }
+
+const MODELS:[&str;3]=["body","wing_left","wing_right"];
+static MESH:std::sync::Mutex<Option<[ModelRef;3]>>=std::sync::Mutex::new(None);
+pub fn models()->Vec<String>{MODELS.iter().map(|m|format!("touhou_little_maid:fairy/{m}")).collect()}
+pub fn refresh(h:&dyn ClientHost){
+ let mut values=Vec::new();
+ for name in models(){let Some(id)=Identifier::parse_namespaced(&name)else{return};let Ok(m)=h.render_assets().model(&id)else{return};values.push(m);}
+ *MESH.lock().unwrap_or_else(|e|e.into_inner())=values.try_into().ok();
+}
+pub struct FairyRenderer;
+impl EntityRenderer for FairyRenderer{
+ fn submit(&self,e:&EntityRenderState,d:&mut dyn BlockEntityDrawContext)->Result<(),String>{
+  let Some(mesh)=*MESH.lock().unwrap_or_else(|e|e.into_inner())else{return Err("fairy mesh not ready".into())};
+  let yaw=e.living.map_or(e.yaw,|l|l.body_rot);
+  d.push();d.rotate_about([0.,1.,0.],-yaw,[0.;3]);
+  let result=(||{
+   d.model(mesh[0],0xffffffff)?;
+   let flap=(e.age*0.95).sin()*25.;
+   for (i,sign) in [(1,1.),(2,-1.)]{d.push();d.rotate_about([0.,1.,0.],flap*sign,[-sign/24.,14./24.,-5./24.]);let r=d.model(mesh[i],0xffffffff);d.pop();r?;}
+   Ok::<(),ModelError>(())
+  })();
+  d.pop();result.map_err(|err|format!("{err:?}"))
+ }
+}
