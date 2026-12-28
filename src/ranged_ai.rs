@@ -30,7 +30,7 @@ fn next_step(phase:Phase,mode:usize,now:i64,visible:bool,last_seen:i64)->Step{
 fn aim_code(phase:Phase,now:i64)->u8{
  match phase{Phase::Drawing{start,end}=>{let total=(end-start).max(1);((now-start).clamp(0,total)*8/total+1)as u8},Phase::Charged{..}=>9,Phase::Cooldown{until,shot:true}if until>=now=>10,_=>0}
 }
-fn range_for(mode:usize,rocket:bool)->f64{if mode==4{48.}else if rocket{12.}else{64.}}
+fn range_for(mode:usize,_rocket:bool)->f64{if mode==4{48.}else{64.}}
 fn distance2(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
 fn visible(h:&dyn ServerHost,level:LevelRef,a:EntityRef,b:EntityRef)->bool{
  let(Some(a),Some(b))=(a.eye_position(h),b.eye_position(h))else{return false};
@@ -216,5 +216,5 @@ pub fn tick(h:&mut dyn ServerHost,level:LevelRef,blocked:&HashSet<u32>,fx:Option
  #[test]fn crossbow_requires_charge_and_delayed_ready(){let charge=Phase::Drawing{start:23,end:48};assert_eq!(duration(5,0),25);assert_eq!(duration(5,3),10);assert_eq!(next_step(charge,5,47,true,47),Step::Wait);assert_eq!(next_step(charge,5,48,true,48),Step::Ready);let delay=crossbow_delay(123);assert!((20..=39).contains(&delay));let p=Phase::Charged{until:48+delay};assert_eq!(next_step(p,5,47+delay,true,47+delay),Step::Wait);assert_eq!(next_step(p,5,48+delay,false,47+delay),Step::Wait);assert_eq!(next_step(p,5,48+delay,true,48+delay),Step::Fire);}
  #[test]fn fair_queue_does_not_starve_same_slice_maids(){let mut s=FairScan::default();let mut served=HashSet::new();for now in [10,20,30,40]{for id in 0..8{if claim_fair(&mut s,id,now){served.insert(id);}}}assert_eq!(served.len(),8);assert!(!claim_fair(&mut s,9,40));}
  #[test]fn query_budget_and_no_fake_release_on_refused_shot(){let mut budgets=HashMap::new();for _ in 0..MAX_QUERIES_PER_LEVEL_TICK{assert!(claim_in(&mut budgets,"A",20));}assert!(!claim_in(&mut budgets,"A",20));assert!(claim_in(&mut budgets,"B",20));assert!(claim_in(&mut budgets,"A",30));assert_eq!(aim_code(Phase::Cooldown{until:31,shot:false},30),0);assert_eq!(aim_code(Phase::Cooldown{until:31,shot:true},30),10);}
- #[test]fn per_maid_pose_and_range(){let p=Phase::Drawing{start:3,end:23};assert_eq!(aim_code(p,3),1);assert_eq!(aim_code(p,23),9);assert_eq!(aim_code(Phase::Charged{until:42},35),9);assert_eq!(aim_code(Phase::Idle,35),0);assert_eq!(range_for(4,false),48.);assert_eq!(range_for(5,false),64.);assert_eq!(range_for(5,true),12.);}
+ #[test]fn per_maid_pose_and_range(){let p=Phase::Drawing{start:3,end:23};assert_eq!(aim_code(p,3),1);assert_eq!(aim_code(p,23),9);assert_eq!(aim_code(Phase::Charged{until:42},35),9);assert_eq!(aim_code(Phase::Idle,35),0);assert_eq!(range_for(4,false),48.);assert_eq!(range_for(5,false),64.);assert_eq!(range_for(5,true),64.);}
 }

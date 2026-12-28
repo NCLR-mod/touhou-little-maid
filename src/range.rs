@@ -77,16 +77,15 @@ pub fn fire(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3
 }
 pub(crate) fn fire_now(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3],targets:&[(EntityRef,[f64;3],f64)],fx:Option<ParticleKey>)->bool{
  let Some(l)=h.living(e)else{return false};
- let fireworks=m==5 && rocket(h,e);
- let (damage,sound,kind)=match m{
- 4=>(5.,"minecraft:entity.skeleton.shoot","minecraft:arrow"),
- 5 if fireworks=>(9.,"minecraft:item.crossbow.shoot","minecraft:fireworks"),
- 5=>(8.,"minecraft:item.crossbow.shoot","minecraft:arrow"),
- 6=>(4.,"minecraft:entity.evoker.cast_spell","minecraft:indirect_magic"),
- 7=>(8.,"minecraft:item.trident.throw","minecraft:trident"),
+ if m==5&&rocket(h,e){return targets.first().is_some_and(|(target,_,_)|super::rockets::fire(h,level,e,*target))}
+ let (damage,sound)=match m{
+ 4=>(5.,"minecraft:entity.skeleton.shoot"),
+ 5=>(8.,"minecraft:item.crossbow.shoot"),
+ 6=>(4.,"minecraft:entity.evoker.cast_spell"),
+ 7=>(8.,"minecraft:item.trident.throw"),
  _=>return false
  };
- if (m==4||m==5)&&!fireworks{
+ if m==4||m==5{
   let Some(&(target,_,_))=targets.first()else{return false};
   let Some(dim)=level.dimension().id(h)else{return false};
   let Ok(ids)=h.transaction(|h,_|fire_arrow(h,level,e,target,m))else{return false};
@@ -101,13 +100,8 @@ pub(crate) fn fire_now(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,
  }
  if targets.is_empty(){return false}
  let Some(dim)=level.dimension().id(h)else{return false};
- if !fireworks&&!can_fire(if m==6{targets.len().min(3)}else{1}){return false}
+ if !can_fire(if m==6{targets.len().min(3)}else{1}){return false}
  let Ok(ids)=h.transaction(|h,_|{
-  if fireworks{
-   let mut s=l.equipment(h,EquipmentSlot::OffHand).ok_or(())?;
-   let next=if s.count()>1{s.set_count(s.count()-1).map_err(|_|())?;Some(s)}else{None};
-   if l.set_equipment(h,EquipmentSlot::OffHand,next)!=Ok(true){return Err(())}
-  }
   let mut s=l.equipment(h,EquipmentSlot::MainHand).ok_or(())?;
   let res=ItemResource::of(&s);
   if res.value(h,&ComponentId::new("minecraft:unbreakable").unwrap()).is_none(){
@@ -118,31 +112,30 @@ pub(crate) fn fire_now(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,
    }
   }
   let mut ids=Vec::new();
-  if !fireworks {
+  {
    for (t,_,_) in targets.iter().take(if m==6{3}else{1}){if let Some(id)=physical(h,level,e,*t,m,damage){ids.push(id);}}
    if ids.is_empty(){return Err(())}
   }
   Ok(ids)
  })else{return false};
- if !fireworks&&remember(h,&dim,&ids)==0{return false}
+ if remember(h,&dim,&ids)==0{return false}
  if m!=5{super::rig::attack(h,e);}
  e.play_sound(h,sound,0.65,1.);
- for &(target,to,_) in targets.iter().take(if m==6{3}else{1}){
+ for &(_,to,_) in targets.iter().take(if m==6{3}else{1}){
   if let Some(key)=fx{
    for i in 1..=8{
     let f=i as f64/8.;
     level.send_particles(h,&ParticleOptions::simple(key),None,[from[0]+(to[0]-from[0])*f,from[1]+1.3+(to[1]-from[1]-0.5)*f,from[2]+(to[2]-from[2])*f],[0.03;3],0.,1);
    }
   }
-  if fireworks{let _=target.hurt(h,kind,damage,Some(e),Some(e));}
  }
  true
 }
 
 pub(crate) fn is_arrow(id:&str)->bool{matches!(id,"minecraft:arrow"|"minecraft:spectral_arrow"|"minecraft:tipped_arrow")}
 fn arrow_entity_id(ammo:&str)->Option<&'static str>{match ammo{"minecraft:spectral_arrow"=>Some("minecraft:spectral_arrow"),"minecraft:arrow"|"minecraft:tipped_arrow"=>Some("minecraft:arrow"),_=>None}}
-fn enchant(stack:&ItemStack,id:&str)->u32{stack.enchantments().into_iter().find(|(name,_)|name.as_str()==id).map_or(0,|(_,level)|level as u32)}
-fn arrow_ballistics(_mode:usize,distance:f64)->(f32,f32){
+pub(crate) fn enchant(stack:&ItemStack,id:&str)->u32{stack.enchantments().into_iter().find(|(name,_)|name.as_str()==id).map_or(0,|(_,level)|level as u32)}
+pub(crate) fn arrow_ballistics(_mode:usize,distance:f64)->(f32,f32){
  // EntityMaid.shootCrossbowProjectile overrides vanilla targeting with the
  // same direct long-range adaptive velocity/accuracy as the bow.
  ((distance/10.).clamp(1.6,3.2)as f32,(1.-(distance/100.).clamp(0.,0.9))as f32)
@@ -152,7 +145,7 @@ fn arrow_damage(mode:usize,favor_base:f32,power:u32)->f64{
  // Original EntityMaid also scales AbstractArrow from a crossbow.
  base*(f64::from(favor_base)/2.).max(1.)
 }
-fn shot_count(mode:usize,multishot:u32)->usize{if mode==5&&multishot>0{3}else{1}}
+pub(crate) fn shot_count(mode:usize,multishot:u32)->usize{if mode==5&&multishot>0{3}else{1}}
 fn arrow_pickup(infinite:bool,index:usize)->ArrowPickup{
  if infinite{ArrowPickup::Disallowed}else if index>0{ArrowPickup::CreativeOnly}else{ArrowPickup::Allowed}
 }
