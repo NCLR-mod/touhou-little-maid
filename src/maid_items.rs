@@ -47,7 +47,7 @@ fn capture_data(h:&mut dyn ServerHost,e:EntityRef,owner:u128)->Option<Compound>{
  let l=h.living(e)?;
  if l.alive(h)!=Some(true)||l.is_sleeping(h)==Some(true){return None}
  let data=inv::BAG.get_existing(h,Holder::Entity(e.id())).ok()?.unwrap_or_default();
- let bag=(ITEM_STACKS.encode)(&data).ok()?;
+ let bag=inv::encode_bag(h,&data).ok()?;
  let mut d=Compound::new();
  d.insert("owner".into(),Tag::String(format!("{owner:032x}").as_str().into()));
  d.insert("identity".into(),Tag::String(identity(h,e)?.as_str().into()));
@@ -74,7 +74,7 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
  if let Some(d)=data {
   let ident=str_tag(d,"identity").ok_or(())?;
   IDENTITY.set(h,holder,ident).map_err(|_|())?;
-  let bag=(ITEM_STACKS.decode)(&compound(d,"bag").ok_or(())?).map_err(|_|())?;
+  let bag=inv::decode_bag(h,&compound(d,"bag").ok_or(())?).map_err(|_|())?;
   inv::BAG.set(h,holder,bag).map_err(|_|())?;
   let favor=int_tag(d,"favor").ok_or(())?.clamp(0,384);
   inv::FAVOR.set(h,holder,favor).map_err(|_|())?;

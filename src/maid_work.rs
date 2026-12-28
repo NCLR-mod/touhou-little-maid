@@ -6,7 +6,18 @@ pub const MODES:[usize;18]=[8,9,10,12,13,14,15,18,20,11,16,17,19,21,22,23,24,25]
 pub fn supported(mode:usize)->bool { MODES.contains(&mode) }
 pub fn block_mode(mode:usize)->bool { matches!(mode,8|9|10|12|13|14|15|18|20|22) }
 /// 解锁某工作模式所需的好感度等级（0~3，按 64/192/384 点划分）。
-pub fn required_level(_mode:usize)->usize { 0 }
+pub fn required_level(mode:usize)->usize {match mode{
+ 0..=3=>0, // follow/stand/sit and basic melee remain available
+ 4|5|8|9|10|12|13|14|15|17|18|19|22=>1,
+ 6|7|11|16|20|23|24=>2,
+ 21|25=>3,
+ _=>3
+}}
+#[test]fn affinity_unlocks_progressively(){
+ assert_eq!(required_level(0),0);assert_eq!(required_level(3),0);
+ assert_eq!(required_level(8),1);assert_eq!(required_level(23),2);assert_eq!(required_level(25),3);
+ assert!(MODES.iter().all(|m|required_level(*m)>0));
+}
 
 #[derive(Clone,Copy)]
 pub struct Crop { pub replant:Option<&'static str> }

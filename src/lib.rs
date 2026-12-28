@@ -242,10 +242,9 @@ fn render_taisho(entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawConte
 struct WineFoxRenderer;
 impl EntityRenderer for WineFoxRenderer {
     fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
-        let wait=CLIENT_WAIT.lock().unwrap_or_else(|e|e.into_inner()).as_ref().is_some_and(|s|s.contains(&entity.id));
         SEEN.lock().unwrap_or_else(|e|e.into_inner()).get_or_insert_with(HashSet::new).insert(entity.id);
         draw.push();let sleeping=maid_schedule::sleep_transform(entity,draw);
-        if let Some(result)=skins::render(entity,wait&&!sleeping,draw){draw.pop();if result.is_ok(){DRAW_OK.fetch_add(1,Relaxed);}else{DRAW_ERR.fetch_add(1,Relaxed);}return Ok(());}
+
         let Some(models) = model_handle() else {
             DRAW_ERR.fetch_add(1, Relaxed);
             // Returning Err disables this type's renderer until a resource reload.
@@ -364,7 +363,7 @@ impl Hooks for MaidPort {
         event.models.extend(gift_box::models());
         event.models.extend(tombstone::models());
         event.models.extend(chair::models());
-        event.models.extend(skins::models());
+
         event.models.extend(altar::models());
     }
 
@@ -385,7 +384,6 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
-        skins::reset();
         altar::reset_display();
     }
 
@@ -397,7 +395,6 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
-        skins::reset();
         altar::reset_display();
     }
 
@@ -410,7 +407,6 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
-        skins::reset();
         altar::reset_display();
     }
 
@@ -450,7 +446,7 @@ impl Hooks for MaidPort {
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);
         rig::client_tick(host,&seen);
-        skins::client_tick(host,&seen);
+
         if trace { log::crumb(host, &format!("T{n} rig")); }
         speech::client_tick(host,&seen);
         maid_schedule::client_tick(host,&seen);
@@ -665,6 +661,7 @@ impl Hooks for MaidPort {
             maid_oven::tick(host,event.level,entity.id(),10);
             maid_tank::tick(host,event.level,entity);
             maid_inventory::favor_tick(host,entity);
+            maid_inventory::sync_armor(host,entity);
             // Owned maids eat from their equipped pack every 100 ticks when injured.
             if owner_id(host,entity.id()).is_some() {
                 let time=event.level.game_time(host).unwrap_or(0);
@@ -726,8 +723,17 @@ impl Hooks for MaidPort {
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
             let Some(owner)=owner_id(host,entity.id()) else{continue;};
             if active.values().any(|m|m.entity==entity) {maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            let mut work=maid_inventory::work_mode(host,entity.id());
+            let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
+            if have<maid_work::required_level(work){
+                let _=maid_inventory::WORK.set(host,Holder::Entity(entity.id()),0);work=0;
+            }
+            // Explicit battle orders take precedence over a sleeping/leisure shift
+            // when a hostile target is around; resume the shift after combat.
+            let ranged=(4..=7).contains(&work);
+            if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
+                combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_schedule::wake(host,entity);continue;}
             if maid_schedule::tick(host,event.level,entity){continue;}
-            let work=maid_inventory::work_mode(host,entity.id());
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
 
@@ -805,9 +811,6 @@ impl Hooks for MaidPort {
                     }
                 }
             }
-            let ranged=(4..=7).contains(&work);
-            if (if ranged {range::ready(host,entity,work)}else{work==23 || maid_inventory::attacking(host,entity.id())}) &&
-             combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()) {continue;}
             if maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).ok().flatten().is_some_and(|d|maid_items::str_tag(&d,"dimension")==event.level.dimension().id(host)){mob.stop(host);continue;}
             if home.is_some(){if !maid_work::block_mode(work){mob.stop(host);}continue;}
             let Some(player)=host.player(owner) else{continue;};
@@ -828,15 +831,8 @@ impl Hooks for MaidPort {
         if !valid_menu(host,event.uuid,session) { host.close_menu(event.uuid);return; }
         let id=session.entity.id();
         if let Ok(index)=usize::try_from(event.slot) {
-          // 原版模型选择页使用独立的服务端会话，避免将模型按钮当作背包操作。
-          if session.view==4{
-            let page=session.selected.unwrap_or(0).min(skins::pages()-1);
-            if event.mode==0&&index==maid_inventory::BACKPACK{session.view=0;session.selected=None;}
-            else if event.mode==2&&index==maid_inventory::STATUS&&(0..=1).contains(&event.button){session.selected=Some(if event.button==0{page.saturating_sub(1)}else{(page+1).min(skins::pages()-1)});}
-            else if event.mode==2&&index==maid_inventory::STAND_SLOT&&(0..=8).contains(&event.button){if let Some(n)=skins::page_model(page,event.button as usize){let _=skins::choose(host,session.entity,n);}}
-            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
-            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
-          }
+          // A stale skin-picker session returns to the regular inventory.
+          if session.view==4{session.view=0;session.selected=None;}
           // 设备页（工作台/熔炉/水箱）：整页自己处理，处理完刷新槽位并返回。
           if session.view!=0 {
             let mut touched=false;
@@ -873,21 +869,10 @@ impl Hooks for MaidPort {
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
-          if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==7{
-            session.view=4;session.selected=Some(skins::chosen(host,id) as usize/skins::PAGE_SIZE);
-            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
-            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
-          }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(5..=6).contains(&event.button){
             let n=maid_schedule::cycle(host,session.entity,event.button==6);
             if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("日程：{}",maid_schedule::name(n))));}
             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
-          }
-          if event.mode==2&&index==maid_inventory::STAND_SLOT&&(3..=4).contains(&event.button){
-            let chosen=skins::cycle(host,session.entity,event.button==4);
-            if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("已切换模型：{}",skins::name(chosen))));}
-            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
-            let _=host.menu_set_items(event.uuid,event.window,items);return;
           }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==2 {
             session.bag_page^=1;session.selected=None;
@@ -1091,6 +1076,7 @@ impl Hooks for MaidPort {
                 if maid_inventory::equip_pack(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::equip_held(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if player.entity().is_shift_key_down(host)==Some(true) {
+                    if maid_inventory::deposit_held(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                     toggle_wait(host,entity,player);
                 }else{
                     if let Some(mob)=host.mob(entity){mob.stop(host);}
@@ -1122,6 +1108,10 @@ impl Hooks for MaidPort {
 fn hostile(kind:&str)->bool {
  matches!(kind,fairy::FAIRY|"minecraft:evoker"|"minecraft:vex"|"minecraft:warden"|"minecraft:wither"|"minecraft:elder_guardian"|"minecraft:zoglin"|"minecraft:piglin_brute"|"minecraft:zombie"|"minecraft:skeleton"|"minecraft:creeper"|"minecraft:spider"|"minecraft:cave_spider"|"minecraft:husk"|"minecraft:stray"|"minecraft:drowned"|"minecraft:slime"|"minecraft:witch"|"minecraft:phantom"|"minecraft:pillager"|"minecraft:vindicator"|"minecraft:ravager"|"minecraft:enderman"|"minecraft:zombie_villager"|"minecraft:blaze"|"minecraft:ghast"|"minecraft:magma_cube"|"minecraft:wither_skeleton"|"minecraft:silverfish"|"minecraft:shulker"|"minecraft:guardian"|"minecraft:bogged"|"minecraft:breeze")
 }
+fn combat_visible(h:&dyn ServerHost,level:LevelRef,a:EntityRef,b:EntityRef)->bool{
+ let (Some(a),Some(b))=(a.eye_position(h),b.eye_position(h))else{return false};
+ level.line_of_sight(h,a,b)==Some(true)||level.clip(h,a,b,ClipBlock::Collider,ClipFluid::None).is_some_and(|v|v.miss)
+}
 fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128,work:usize,fx:Option<ParticleKey>,sweep_fx:Option<ParticleKey>)->bool {
  let guard=work==23;let ranged=(4..=7).contains(&work);let mut shots=Vec::new();
  let Some(pos)=maid.position(host)else{return false};
@@ -1139,7 +1129,7 @@ fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128
   let Some(kind)=e.kind(host)else{continue};
   // 原版按 Enemy 接口判定（MobCategory.MONSTER），这样原版和模组的敌对生物都能打，
   // 不再依赖一张手写白名单。
-  let enemy=kind.category(host)==Some(MobCategory::Monster);
+  let enemy=kind.category(host)==Some(MobCategory::Monster)||host.entity_type_is_enemy(&kind.id(host));
   if !enemy && !hostile(&kind.id(host)){continue}
   let Some(l)=host.living(e)else{continue};if l.alive(host)!=Some(true){continue}
   let Some(at)=e.position(host)else{continue};
@@ -1151,8 +1141,7 @@ fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128
   // 近战不会追天上的目标（恶魂/幻翼），否则会一直原地往天上跑。
   if !ranged && (at[1]-pos[1]).abs()>4. {continue}
   if d>144. || !ranged && best.is_some_and(|(_,_,b)|b<=d){continue}
-  let Some(living)=host.living(maid)else{continue};
-  if living.has_line_of_sight(host,e)!=Some(true){continue}
+  if ranged && !combat_visible(host,level,maid,e){continue}
   if ranged{shots.push((e,at,d));}else{best=Some((e,at,d));}
  }
  if ranged{
@@ -1165,12 +1154,16 @@ fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128
   range::fire(host,level,maid,work,pos,&shots,fx);
   return true
  }
- let Some((target,at,d))=best else{return false};
+ let Some((target,at,d))=best else{if let Some(m)=host.mob(maid){let _=m.set_target(host,None);}return false};
  // 原版 getMeleeAttackRangeSqr：实体触达 + 好感度加成（0/1/3/5 格）
  let reach=3.0+maid_inventory::favor_reach_of(host,maid);
  let reach_sqr=reach*reach;
- if let Some(m)=host.mob(maid){if d>reach_sqr {m.move_to(host,at,0.5);}else{m.stop(host);}}
- if d<=reach_sqr && level.game_time(host).is_some_and(|t|t%20==0) {
+ let visible=combat_visible(host,level,maid,target);
+ if let Some(m)=host.mob(maid){
+  let living_target=host.living(target);let _=m.look_at(host,at);let _=m.set_target(host,living_target);
+  if d>reach_sqr||!visible{m.move_to(host,at,0.65);}else{m.stop(host);}
+ }
+ if d<=reach_sqr && visible && level.game_time(host).is_some_and(|t|t%20==0) {
   rig::attack(host,maid);
   // 伤害 = 好感基础 + 主手武器攻击力 + 附魔（原版女仆走 ATTACK_DAMAGE 属性与附魔两条路）
   let enemy_kind=target.kind(host).map(|k|k.id(host)).unwrap_or_default();

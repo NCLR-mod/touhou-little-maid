@@ -15,7 +15,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage,Skin(bool),Shift(bool),SkinOpen,SkinPick(usize),SkinPage(bool)}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage,Shift(bool)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<VecDeque<Request>>=Mutex::new(VecDeque::new());
@@ -112,7 +112,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
    1=>draw_craft(host,d,l,menu,mouse),
    2=>draw_oven(host,d,l,menu,mouse),
    3=>draw_tank(host,d,l,menu,mouse),
-   4=>draw_skin_picker(host,d,l,id,selected.max(0) as usize,read("skin").unwrap_or(0),mouse),
+
    _=>{panel(d,l,[1.,1.,336.,230.]);label(d,l,8.,7.,"设备界面",0xff404040);label(d,l,8.,40.,"该背包的界面还在制作中。",0xff606060);
        button(d,l,[8.,200.,62.,20.],l.hit(mouse,[8.,200.,62.,20.]),false,true);label(d,l,24.,206.,"返回",0xffffffff);
        for i in 54..90{let Some(r)=slot_rect(i)else{continue};slot(d,l,r,false,l.hit(mouse,r));if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}}}
@@ -169,14 +169,14 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
   }
  }
  label(d,l,5.,223.,&format!("{}/{}",page+1,pages()),muted);
- button(d,l,[90.,4.,70.,14.],l.hit(mouse,[90.,4.,70.,14.]),false,true);label(d,l,93.,7.,&format!("{} > ",super::skins::name(read("skin").unwrap_or(0))),0xffffffff);
+ label(d,l,93.,7.,"酒狐",dark);
  rect(d,l,[90.,20.,70.,90.],0xff151515);
  // Actual entity renderer is used even inside the UI in NCLR.
  let view=l.r(91.,21.,68.,88.);let box_rect=[view[0],view[1],view[0]+view[2],view[1]+view[3]];
  let geo=host.entity(id).map(GuiEntity::existing).unwrap_or_else(||GuiEntity::kind(super::MAID));
  let _=d.entity(&geo,GuiEntityView::new(box_rect,43.*l.scale,0.0,GuiEntityLook::Turned{yaw:0.,pitch:0.}));
  let max:f32=match inv::favor_level(favor){0=>20.,1=>30.,2=>40.,_=>80.};
- let (hp,arm)=host.entity(id).and_then(|e|host.living(e)).map(|e|(e.health(host).unwrap_or(0.),e.attribute_value(host,"minecraft:armor").unwrap_or(0.) as f32)).unwrap_or((0.,0.));
+ let hp=host.entity(id).and_then(|e|host.living(e)).and_then(|e|e.health(host)).unwrap_or(0.);let arm=read("armor").unwrap_or(0) as f32;
  label(d,l,91.,113.,&format!("{} {:.0}/{:.0}",loc(host,"health","HP"),hp,max),dark);draw_bar(d,l,124.,0xffcc514d,hp/max.max(1.));
  label(d,l,91.,134.,&format!("{} {:.0}",loc(host,"armor","Armor"),arm),dark);draw_bar(d,l,145.,0xff489bb8,arm/20.);
  button(d,l,[90.,150.,70.,15.],l.hit(mouse,[90.,150.,70.,15.]),false,true);label(d,l,93.,153.,&format!("日程：{} >",super::maid_schedule::name(read("shift").unwrap_or(2))),0xffffffff);
@@ -206,7 +206,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
  label(d,l,168.,34.,&format!("{}/5 >",accessory_page+1),muted);
  if l.hit(mouse,[166.,21.,40.,19.]){tip=Some(vec![Text::literal("左键下一页，右键上一页")]);}
  label(d,l,168.,44.,&loc(host,"equipment","Equipment"),muted);
- let pack=menu.slot(host,inv::BACKPACK).flatten();let cap=pack.as_ref().map_or(9,|s|inv::capacity(host,s));
+ let pack=menu.slot(host,inv::BACKPACK).flatten();let cap=read("bag_capacity").map(|n|n.clamp(9,45)as usize).unwrap_or_else(||pack.as_ref().map_or(9,|s|inv::capacity(host,s)));
  let offset=inv::bag_offset(cap,read("bag_page").unwrap_or(0) as usize);
  let pack_label=format!("{}/45",cap);
  label(d,l,169.,139.,&pack_label,muted);
@@ -240,7 +240,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
 
 fn view_of(host:&dyn ClientHost,menu:MenuRef)->usize{
  let status=menu.slot(host,inv::STATUS).flatten();
- status.as_ref().and_then(|s|inv::status_data(host,s,"view")).unwrap_or(0).clamp(0,4) as usize
+ status.as_ref().and_then(|s|inv::status_data(host,s,"view")).unwrap_or(0).clamp(0,3) as usize
 }
 fn device_kind(host:&dyn ClientHost,menu:MenuRef)->usize{
  let Some(pack)=menu.slot(host,inv::BACKPACK).flatten()else{return 0};
@@ -248,18 +248,7 @@ fn device_kind(host:&dyn ClientHost,menu:MenuRef)->usize{
   "crafting_table_backpack"=>1,"furnace_backpack"=>2,"tank_backpack"=>3,_=>0
  }
 }
-fn skin_rect(i:usize)->[f32;4]{[8.+(i%3) as f32*71.,27.+(i/3) as f32*50.,68.,46.]}
-const SKIN_PREV:[f32;4]=[90.,200.,34.,20.];const SKIN_NEXT:[f32;4]=[180.,200.,34.,20.];
-fn draw_skin_picker(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,entity:u32,page:usize,current:i32,mouse:[f32;2]){
- let page=page.min(super::skins::pages()-1);panel(d,l,[1.,1.,336.,230.]);label(d,l,8.,7.,"原版女仆模型",0xff404040);
- label(d,l,237.,7.,&format!("{}/{}",current+1,super::skins::MAX_MODEL+1),0xff606060);
- for i in 0..super::skins::PAGE_SIZE{let Some(n)=super::skins::page_model(page,i)else{continue};let r=skin_rect(i);button(d,l,r,l.hit(mouse,r),n==current,true);label(d,l,r[0]+5.,r[1]+15.,super::skins::name(n),0xffffffff);if n==current{label(d,l,r[0]+5.,r[1]+28.,"已选择",0xffd6f4ca);}}
- rect(d,l,[227.,24.,101.,159.],0xff151515);let v=l.r(229.,26.,97.,155.);let geo=host.entity(entity).map(GuiEntity::existing).unwrap_or_else(||GuiEntity::kind(super::MAID));let _=d.entity(&geo,GuiEntityView::new([v[0],v[1],v[0]+v[2],v[1]+v[3]],65.*l.scale,0.,GuiEntityLook::Turned{yaw:0.,pitch:0.}));label(d,l,230.,185.,super::skins::name(current),0xff404040);
- button(d,l,BACK_BTN,l.hit(mouse,BACK_BTN),false,true);label(d,l,25.,206.,"返回",0xffffffff);
- button(d,l,SKIN_PREV,l.hit(mouse,SKIN_PREV),false,page>0);label(d,l,104.,206.,"<",0xffffffff);
- label(d,l,139.,206.,&format!("{}/{}",page+1,super::skins::pages()),0xff404040);
- button(d,l,SKIN_NEXT,l.hit(mouse,SKIN_NEXT),false,page+1<super::skins::pages());label(d,l,193.,206.,">",0xffffffff);
-}
+
 fn craft_rect(i:usize)->[f32;4]{[180.+(i%3) as f32*24.,52.+(i/3) as f32*24.,22.,22.]}
 const RESULT:[f32;4]=[274.,78.,24.,24.];
 const BACK_BTN:[f32;4]=[8.,200.,62.,20.];
@@ -382,14 +371,6 @@ pub fn press(host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_
  press_at(menu,*l,page,mouse,event.button,view,device,bag_has_page)
 }
 fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:usize,device:usize,bag_has_page:bool)->Flow{
- if view==4{
-  if button==0{
-   if l.hit(mouse,BACK_BTN){queue(menu,Action::Click(inv::BACKPACK,false));}
-   else if l.hit(mouse,SKIN_PREV){queue(menu,Action::SkinPage(true));}
-   else if l.hit(mouse,SKIN_NEXT){queue(menu,Action::SkinPage(false));}
-   else{for i in 0..super::skins::PAGE_SIZE{if l.hit(mouse,skin_rect(i)){queue(menu,Action::SkinPick(i));break}}}
-  }return Flow::Cancel
- }
  if view!=0 {
   if button==0 {
    match view {
@@ -419,7 +400,6 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   return Flow::Cancel
  }
  if (button==0||button==1)&&l.hit(mouse,[90.,150.,70.,15.]){queue(menu,Action::Shift(button==1));return Flow::Cancel}
- if (button==0||button==1)&&l.hit(mouse,[90.,4.,70.,14.]){queue(menu,if button==0{Action::SkinOpen}else{Action::Skin(true)});return Flow::Cancel}
  if button==0{
   if l.hit(mouse,[317.,4.,16.,14.]){queue(menu,Action::Close);return Flow::Cancel}
   if l.hit(mouse,[47.,4.,14.,14.]){*page=page.saturating_sub(1);return Flow::Cancel}
@@ -449,6 +429,6 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).pop_front()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::SkinOpen=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(7)}]);},Action::SkinPick(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(i as u8)}]);},Action::SkinPage(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STATUS,with:SwapWith::Hotbar(if back{0}else{1})}]);},Action::Skin(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{4}else{3})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 

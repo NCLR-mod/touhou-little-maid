@@ -23,14 +23,55 @@ pub fn bag_offset(cap:usize,page:usize)->usize{if cap>36&&page>0{36}else{0}}
 
 const BAUBLE_INDEX:usize=37;
 pub const BAUBLE_COUNT:usize=30;
-pub fn favor_level(points:i32)->usize {match points {0..=63=>0,64..=191=>1,192..=383=>2,_=>3}}
+pub fn favor_level(points:i32)->usize {match points.clamp(0,384) {0..=63=>0,64..=191=>1,192..=383=>2,_=>3}}
 pub fn bauble_limit(points:i32)->usize {match favor_level(points){0|1=>10,2=>20,_=>30}}
 pub fn favor(host:&mut dyn ServerHost,id:u32)->i32 {FAVOR.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0)}
 pub fn status_data(host:&dyn Host,stack:&ItemStack,key:&str)->Option<i32>{
  let Tag::Compound(data)=ItemResource::of(stack).value(host,&ComponentId::new("minecraft:custom_data")?)? else{return None};
  match data.get(&key.into())?{Tag::Int(n)=>Some(*n),_=>None}
 }
-pub static BAG:AttachmentType<StackList<ItemResource>>=AttachmentType{namespace:"touhou_little_maid",name:"maid_storage",default:Vec::new,codec:Some(ITEM_STACKS),copy_on_death:false,sync:false};
+// Resolve every stored item through the live Host registry, not the process-
+// local ITEM_STACKS registration table (in a WASM guest it can omit ordinary
+// vanilla items). Keep the exact existing attachment name and saved NBT shape.
+static RAW_BAG:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"maid_storage",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:false,sync:false};
+pub struct BagStorage;
+pub static BAG:BagStorage=BagStorage;
+pub fn encode_bag(h:&dyn Host,data:&StackList<ItemResource>)->Result<Compound,AttachmentError>{
+ if data.len()>4096{return Err(AttachmentError::Encode)}
+ let mut stacks=Vec::new();
+ for (i,entry) in data.iter().enumerate(){
+  let Some((r,n))=entry else{continue};
+  let stack=r.to_stack(*n).ok_or(AttachmentError::Encode)?;
+  let mut saved=stack.to_nbt(h).ok_or(AttachmentError::Encode)?;
+  saved.insert("Slot".into(),Tag::Int(i as i32));
+  stacks.push(Tag::Compound(saved));
+ }
+ Ok([("stacks".into(),Tag::List(stacks))].into())
+}
+pub fn decode_bag(h:&dyn Host,saved:&Compound)->Result<StackList<ItemResource>,AttachmentError>{
+ let mut out=Vec::new();
+ let Some(Tag::List(stacks))=saved.get(&"stacks".into())else{return Ok(out)};
+ for tag in stacks{
+  let Tag::Compound(entry)=tag else{return Err(AttachmentError::Decode)};
+  let Some(Tag::Int(i))=entry.get(&"Slot".into())else{return Err(AttachmentError::Decode)};
+  if !(0..4096).contains(i){return Err(AttachmentError::Decode)}
+  let i=*i as usize;let stack=ItemStack::from_nbt(h,entry).ok_or(AttachmentError::Decode)?;
+  if out.len()<=i{out.resize(i+1,None)}
+  if out[i].is_some(){return Err(AttachmentError::Decode)}
+  out[i]=Some((ItemResource::of(&stack),stack.count()));
+ }
+ Ok(out)
+}
+impl BagStorage{
+ pub fn get_existing(&self,h:&mut dyn ServerHost,holder:Holder)->Result<Option<StackList<ItemResource>>,AttachmentError>{
+  RAW_BAG.get_existing(h,holder)?.map(|d|decode_bag(h,&d)).transpose()
+ }
+ pub fn set(&self,h:&mut dyn ServerHost,holder:Holder,data:StackList<ItemResource>)->Result<(),AttachmentError>{
+  let saved=encode_bag(h,&data)?;RAW_BAG.set(h,holder,saved)
+ }
+ pub fn remove(&self,h:&mut dyn ServerHost,holder:Holder)->Result<(),AttachmentError>{RAW_BAG.remove(h,holder).map(|_|())}
+}
+
 pub static STAND:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"standing",default:||false,codec:Some(AttachmentCodec{encode:|v|Ok([("standing".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"standing".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
 pub static HOME:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"home",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:false,sync:false};
 pub static PICKUP:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"pickup",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("pickup".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"pickup".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
@@ -49,7 +90,7 @@ pub fn toggle_home(h:&mut dyn ServerHost,e:EntityRef)->bool{
 pub fn home_allows(home:Option<[f64;3]>,p:[f64;3])->bool{home.is_none_or(|a|(0..3).map(|i|(p[i]-a[i]).powi(2)).sum::<f64>()<=256.)}
 pub fn standing(host:&mut dyn ServerHost,id:u32)->bool{STAND.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(false)}
 fn storage_capacity(host:&dyn Host,stack:&ItemStack)->usize{
- for (name,n) in [("touhou_little_maid:maid_backpack_small",21),("touhou_little_maid:maid_backpack_middle",33),("touhou_little_maid:maid_backpack_big",45),("touhou_little_maid:crafting_table_backpack",27),("touhou_little_maid:furnace_backpack",27),("touhou_little_maid:tank_backpack",9),("touhou_little_maid:ender_chest_backpack",9)] {if Identifier::parse_namespaced(name).and_then(|k|host.item_key(&k))==Some(stack.item()){return n;}} 0
+ for (name,n) in [("touhou_little_maid:maid_backpack_small",21),("touhou_little_maid:maid_backpack_middle",33),("touhou_little_maid:maid_backpack_big",45),("touhou_little_maid:crafting_table_backpack",27),("touhou_little_maid:furnace_backpack",27),("touhou_little_maid:tank_backpack",9),("touhou_little_maid:ender_chest_backpack",9)] {if stack.item().id(host)==name{return n;}} 0
 }
 /// Ender backpacks expose the owning player's 27-slot ender chest.
 fn is_ender_pack(host:&dyn Host,stack:&ItemStack)->bool {
@@ -106,13 +147,15 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
  out[VOICE]=control(host,"minecraft:note_block","preview");
  let attack=attacking(host,id);
  out[STATUS]=control(host,if sit{"minecraft:red_bed"}else if stand{"minecraft:armor_stand"}else if attack{"minecraft:iron_sword"}else{"minecraft:feather"},"current_mode");
+ let bag_capacity=out[BACKPACK].as_ref().map_or(9,|s|capacity(host,s));
  if let Some(s)=out[STATUS].as_mut(){
   let points=favor(host,id);
   let work=work_mode(host,id);
   let mut data:Compound=[("work".into(),Tag::Int(work as i32)),("favor".into(),Tag::Int(points)),("page".into(),Tag::Int(page as i32)),("selected".into(),Tag::Int(selected.map_or(-1,|i|i as i32)))].into();
   data.insert("view".into(),Tag::Int(view as i32));
   data.insert("bag_page".into(),Tag::Int(bag_page as i32));
-  data.insert("skin".into(),Tag::Int(super::skins::chosen(host,id)));
+  data.insert("armor".into(),Tag::Int(sync_armor(host,e)));
+  data.insert("bag_capacity".into(),Tag::Int(bag_capacity as i32));
   data.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(host,id)));
   data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));
   if work==21 {data.insert("board".into(),Tag::String(super::maid_board::board(host,id).as_str().into()));}
@@ -166,7 +209,7 @@ fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,ba
  _=>{let _=menu;None}
  }
 }
-fn read(host:&mut dyn ServerHost,data:&StackList<ItemResource>,s:&Slot)->Option<ItemStack>{match s{Slot::Place(p)=>p.stack(host),Slot::Bag(i)=>peek(data,*i),Slot::Ender(uuid,i)=>ender_slot(host,*uuid,*i)}}
+fn read(host:&mut dyn ServerHost,data:&StackList<ItemResource>,s:&Slot)->Option<ItemStack>{match s{Slot::Place(ItemPlace::PlayerSlot{player,slot})=>player_slot(host,*player,*slot),Slot::Place(p)=>p.stack(host),Slot::Bag(i)=>peek(data,*i),Slot::Ender(uuid,i)=>ender_slot(host,*uuid,*i)}}
 fn same(a:&Option<ItemStack>,b:&Option<ItemStack>)->bool{match(a,b){(None,None)=>true,(Some(a),Some(b))=>a.count()==b.count()&&ItemResource::of(a).matches(b),_=>false}}
 fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResource>,s:&Slot,old:&Option<ItemStack>,new:&Option<ItemStack>)->Result<(),()>{
  match s{
@@ -188,9 +231,9 @@ fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResour
    // host, including guest players. Do not clear/reinsert via an inventory
    // capability which can redirect an insertion to a different slot.
    let p=host.player(*player).ok_or(())?;
-   if !(0..36).contains(slot)||!same(&s_place(*player,*slot).stack(host),old){return Err(())}
+   if !(0..36).contains(slot)||!same(&player_slot(host,*player,*slot),old){return Err(())}
    p.set_inventory_slot(host,*slot as u32,new.clone()).map_err(|_|())?;
-   if !same(&s_place(*player,*slot).stack(host),new){return Err(())}
+   if !same(&player_slot(host,*player,*slot),new){return Err(())}
  }
  Slot::Place(p)=>{
    let strict=ItemPlace::Strict(Box::new(p.clone()));
@@ -201,7 +244,10 @@ fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResour
  }
  }Ok(())
 }
-fn s_place(player:u128,slot:i32)->ItemPlace{ItemPlace::PlayerSlot{player,slot}}
+fn player_slot(h:&dyn ServerHost,uuid:u128,slot:i32)->Option<ItemStack>{
+ if !(0..36).contains(&slot){return None}
+ h.player(uuid)?.inventory_slots(h)?.into_iter().find(|(i,_)|*i==slot as u32).map(|(_,s)|s)
+}
 fn with_count(s:&ItemStack,n:u32)->Option<ItemStack>{if n==0{return None}let mut s=s.clone();s.set_count(n).ok()?;Some(s)}
 fn armor_slot(host:&dyn Host,stack:&ItemStack)->Option<EquipmentSlot>{
  let id=stack.item().id(host);
@@ -294,6 +340,7 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
   if let Slot::Place(ItemPlace::Equipment{entity,slot})=&dst {
    if let Some(l)=host.entity(*entity).and_then(|e|host.living(e)){let _=l.set_equipment(host,*slot,b.clone());}
   }
+  super::log::slog(host,&format!("maid transfer refused: source {from} destination {index}"));
   if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("transfer_failed"));}
   Some(from)
  }else if new_a.is_some()&&new_b.as_ref().is_some_and(|v|ItemResource::of(stack).matches(v))&&!b.as_ref().is_some_and(|v|!ItemResource::of(stack).matches(v)){Some(from)}else{None}
@@ -306,6 +353,26 @@ fn deposit_count(source:u32,dest:u32,capacity:u32,right:bool)->Option<u32>{
   assert_eq!(deposit_count(src,dst,cap,right),expect);
   if let Some(n)=expect{assert_eq!(src-n+dst+n,src+dst);assert!(dst+n<=cap);}
  }
+}
+/// Independent touch-friendly fallback: sneak-right-click a maid with an
+/// ordinary item to store it. All accepted counts are committed atomically.
+pub fn deposit_held(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
+ let place=ItemPlace::PlayerHand{player:p.uuid(),hand};
+ let Some(stack)=place.stack(h)else{return false};
+ let Ok(mut data)=storage(h,e.id())else{return false};
+ let cap=local_capacity(h,&data);let r=ItemResource::of(&stack);
+ let max=match r.value(h,&ComponentId::new("minecraft:max_stack_size").unwrap()){Some(Tag::Int(i))=>i.clamp(1,64)as u32,_=>h.max_stack_size(stack.item()).unwrap_or(64).min(64)};
+ let mut left=stack.count();
+ for i in bag_indices(cap){if let Some((resource,n))=data.get_mut(i).and_then(Option::as_mut){if resource.matches(&stack){let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;}}}
+ for i in bag_indices(cap){if left==0{break}if data.get(i).is_none_or(Option::is_none){let take=left.min(max);if data.len()<=i{data.resize(i+1,None)}data[i]=Some((r.clone(),take));left-=take;}}
+ let moved=stack.count()-left;
+ if moved==0{let _=p.action_bar(h,Text::literal("女仆背包已满"));return true}
+ let result=h.transaction(|host,tx|{
+  if ItemPlace::Strict(Box::new(place.clone())).extract(host,tx,&r,moved)!=moved{return Err(())}
+  BAG.set(host,Holder::Entity(e.id()),data).map_err(|_|())
+ });
+ let _=p.action_bar(h,Text::literal(if result.is_ok(){format!("已存入女仆背包 {moved} 个物品")}else{"存入失败，物品未扣除".into()}));
+ if result.is_err(){super::log::slog(h,"maid held deposit transaction refused");}true
 }
 pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
@@ -597,6 +664,58 @@ pub fn attack_damage_of(host:&mut dyn ServerHost,e:EntityRef,target:&str)->f32 {
   };
  }
  dmg.max(1.)
+}
+// Armor modifiers on the trader template may not be synced to the client.
+// Read equipped stacks directly, then compensate only for any missing native
+// modifier (subtract it when the engine does apply it).
+fn armor_fallback(id:&str,i:usize)->(f64,f64){
+ let Some(n)=id.strip_prefix("minecraft:")else{return (0.,0.)};
+ let material=n.rsplit_once('_').map(|v|v.0).unwrap_or("");
+ let (values,tough)=match material{
+  "leather"=>([1.,3.,2.,1.],0.),"golden"=>([2.,5.,3.,1.],0.),"chainmail"=>([2.,5.,4.,1.],0.),
+  "iron"=>([2.,6.,5.,2.],0.),"diamond"=>([3.,8.,6.,3.],2.),"netherite"=>([3.,8.,6.,3.],3.),
+  "turtle"=>([2.,0.,0.,0.],0.),"copper"=>([2.,4.,3.,1.],0.),_=>return (0.,0.)
+ };(values[i],tough)
+}
+fn equipment_armor(h:&dyn Host,e:EntityRef)->[f64;2]{
+ let Some(l)=h.living(e)else{return [0.;2]};
+ let mut sums=[0.;2];
+ for (i,slot) in EQ[..4].iter().enumerate(){
+  let Some(stack)=l.equipment(h,*slot)else{continue};
+  let mut seen=[false;2];let mut values=[0.;2];
+  let resource=ItemResource::of(&stack);
+  let attrs=resource.value(h,&ComponentId::new("minecraft:attribute_modifiers").unwrap());
+  let entries=match attrs{Some(Tag::Compound(ref c))=>match c.get(&"modifiers".into()){Some(Tag::List(v))=>Some(v),_=>None},Some(Tag::List(ref v))=>Some(v),_=>None};
+  if let Some(entries)=entries{for tag in entries{
+   let Tag::Compound(c)=tag else{continue};
+   let Some(Tag::String(ty))=c.get(&"type".into())else{continue};
+   let j=match ty.to_string_lossy().as_str(){"minecraft:armor"=>0,"minecraft:armor_toughness"=>1,_=>continue};
+   if let Some(Tag::String(op))=c.get(&"operation".into()){if op.to_string_lossy()!="add_value"{continue}}
+   if let Some(Tag::String(slot_group))=c.get(&"slot".into()){
+    let group=slot_group.to_string_lossy();let expected=["head","chest","legs","feet"][i];
+    if !matches!(group.as_str(),"armor"|"any")&&group!=expected{continue}
+   }
+   seen[j]=true;values[j]+=f64::from(tag_num(c.get(&"amount".into())));
+  }}
+  let (a,b)=armor_fallback(&stack.item().id(h),i);
+  sums[0]+=if seen[0]{values[0]}else{a};
+  sums[1]+=if seen[1]{values[1]}else{b};
+ }
+ [sums[0].clamp(0.,30.),sums[1].clamp(0.,20.)]
+}
+pub fn sync_armor(h:&mut dyn ServerHost,e:EntityRef)->i32{
+ let desired=equipment_armor(h,e);
+ if let Some(l)=h.living(e){for (i,name) in ["minecraft:armor","minecraft:armor_toughness"].into_iter().enumerate(){
+  let base=l.attribute_base(h,name).unwrap_or(0.);
+  let total=l.attribute_value(h,name).unwrap_or(base);
+  let next=(desired[i]-(total-base)).max(0.);
+  if (base-next).abs()>0.01{let _=l.set_attribute_base(h,name,next);}
+ }}
+ desired[0].round() as i32
+}
+#[test]fn vanilla_armor_totals_are_correct(){
+ let set=(0..4).map(|i|armor_fallback(["minecraft:netherite_helmet","minecraft:netherite_chestplate","minecraft:netherite_leggings","minecraft:netherite_boots"][i],i)).fold((0.,0.),|(a,b),(x,y)|(a+x,b+y));
+ assert_eq!(set,(20.,12.));assert_eq!(armor_fallback("minecraft:iron_boots",3),(2.,0.));
 }
 pub fn update_favor_attributes(host:&mut dyn ServerHost,e:EntityRef,points:i32) {
  let (hp,atk)=favor_stats(points);

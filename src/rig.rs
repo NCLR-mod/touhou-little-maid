@@ -271,7 +271,7 @@ struct ArmorMaterial {texture:String,leggings:String}
 static ARMOR:Mutex<Option<std::collections::HashMap<u32,[Option<ArmorMaterial>;4]>>>=Mutex::new(None);
 fn armor(name:&str,id:u32,draw:&mut dyn BlockEntityDrawContext) {
     let (slot,part,scale)=match name {
-        "AllHead"=>(0,0,[0.94,0.88,0.88]),
+        "AllHead"=>return, // keep WineFox face and ears visible; equipment still protects
         "UpperBody"=>(1,1,[0.60,0.38,0.68]),
         "LeftArm"|"RightArm"=>(1,2,[0.53,0.34,0.53]),
         "LeftLeg"|"RightLeg"=>(2,3,[0.62,0.40,0.62]),
