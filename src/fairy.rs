@@ -15,7 +15,7 @@ fn assign(h:&mut dyn ServerHost,e:EntityRef){
  let holder=Holder::Entity(e.id());let existing=VARIANT.get_existing(h,holder).ok().flatten();
  let n=if let Some(n)=existing{n}else{
   let Some(l)=e.level(h)else{return};
-  let Some((color,special,small))=l.with_random(h,|r|(r.next_int_bound(18),r.next_int_bound(20)==0,r.next_int_bound(10)==0))else{return};
+  let Some((color,special,small))=l.with_random(h,|r|(r.next_int_bound(18).unwrap_or(0),r.next_int_bound(20).ok()==Some(0),r.next_int_bound(10).ok()==Some(0)))else{return};
   let special=special&&matches!(e.custom_name(h),Ok(None));let index=(if special{18}else{color})+if small{19}else{0};
   if VARIANT.set(h,holder,index).is_err(){return}
   if special{let _=e.set_custom_name(h,Some(Text::literal("rick")));let _=e.set_custom_name_visible(h,true);}index
@@ -60,7 +60,7 @@ fn shoot(h:&mut dyn ServerHost,e:EntityRef,t:EntityRef){
  let (Some(a),Some(b),Some(l),Ok(ty),Some(ammo))=(e.eye_position(h),t.eye_position(h),h.living(e),Identifier::parse(BULLET),super::maid_items::new_stack(h,"fairy_danmaku"))else{return};
  let d: [f64;3]=std::array::from_fn(|i|b[i]-a[i]);let yaw=(-d[0].atan2(d[2])).to_degrees() as f32;let pitch=(-d[1].atan2(d[0].hypot(d[2]))).to_degrees() as f32;
  let _=e.set_rotation(h,yaw,pitch);
- let fan=e.level(h).and_then(|level|level.with_random(h,|r|r.next_int_bound(10)==0)).unwrap_or(false);
+ let fan=e.level(h).and_then(|level|level.with_random(h,|r|r.next_int_bound(10).ok()==Some(0))).unwrap_or(false);
  let factor=(1.-(d[0].hypot(d[2])/6.)).clamp(0.,1.) as f32;
  for angle in if fan{&[-15.,0.,15.][..]}else{&[0.][..]}{
   let _=e.set_rotation(h,yaw+angle,pitch);
