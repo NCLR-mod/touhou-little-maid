@@ -79,7 +79,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef){
   let Some(near)=l.entities_in(h,a.map(|x|x-32.),a.map(|x|x+32.))else{continue};
   let fairies=near.iter().copied().filter(|e|kind(h,*e).as_deref()==Some(FAIRY)).take(8).collect::<Vec<_>>();
   if time%200==0&&l.dimension().id(h).as_deref()==Some("minecraft:overworld")&&fairies.len()<2&&((time/200+p.entity().id() as i64)%3==0){
-   if let Some(site)=candidate(h,l,a,time+p.entity().id() as i64){let _=l.spawn_mob(h,FAIRY,site,SpawnReason::Natural);}
+   if let Some(site)=candidate(h,l,a,time+p.entity().id() as i64){if !super::scarecrow::protects(h,l,site.map(|v|v.floor() as i32)){let _=l.spawn_mob(h,FAIRY,site,SpawnReason::Natural);}}
   }
   for e in fairies{
    if !updated.insert(e.id())||updated.len()>12||e.is_alive(h)!=Some(true){continue}

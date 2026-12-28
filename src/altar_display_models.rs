@@ -66,4 +66,6 @@ pub const ITEMS:&[&str]=&[
     "minecraft:yellow_wool",
     "touhou_little_maid:film",
     "touhou_little_maid:maid_backpack_middle",
+    "minecraft:hay_block",
+    "minecraft:granite",
 ];

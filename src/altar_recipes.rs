@@ -1,6 +1,7 @@
 //! Vanilla-equivalent ingredients and exact costs for already functional registered outputs.
 //! Original TartaricAcid 1.20 data recipe behavior, translated to native item IDs.
 const RECIPES:&[(&str,i32,&[&str])]=&[
+    ("scarecrow",20,&["minecraft:hay_block","minecraft:hay_block","minecraft:granite","minecraft:granite","minecraft:redstone","minecraft:redstone"]),
     ("bookshelf",10,&["#planks","#planks","#planks","#planks","minecraft:book","minecraft:diamond"]),
     ("camera",20,&["minecraft:quartz_block","minecraft:quartz_block","minecraft:quartz_block","minecraft:quartz_block","minecraft:obsidian","minecraft:obsidian"]),
     ("computer",10,&["#planks","#planks","#planks","minecraft:note_block","minecraft:lever","minecraft:diamond"]),
@@ -52,7 +53,7 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),28);
+ assert_eq!(RECIPES.len(),29);
  assert_eq!(lookup(&["minecraft:furnace".into(),"touhou_little_maid:maid_backpack_middle".into()]),Some(("furnace_backpack",20)));
  assert_eq!(lookup(&["minecraft:diamond".into()]),None);
 }

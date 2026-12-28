@@ -1,0 +1,105 @@
+{
+  "template": "minecraft:tall_grass",
+  "properties": {
+    "hardness": 0.2,
+    "explosion_resistance": 0.2,
+    "occludes": false,
+    "replaceable": false,
+    "sounds": "minecraft:tall_grass",
+    "push_reaction": "IMMOVEABLE"
+  },
+  "state_properties": {
+    "facing": {
+      "type": "enum",
+      "values": [
+        "north",
+        "south",
+        "east",
+        "west"
+      ]
+    }
+  },
+  "shapes": {
+    "property": "half",
+    "values": {
+      "lower": [
+        [
+          0.0625,
+          0,
+          0.0625,
+          0.9375,
+          0.25,
+          0.9375
+        ],
+        [
+          0.125,
+          0.25,
+          0.125,
+          0.875,
+          0.5,
+          0.875
+        ],
+        [
+          0.28125,
+          0.5,
+          0.28125,
+          0.71875,
+          1,
+          0.71875
+        ]
+      ],
+      "upper": [
+        [
+          0.15625,
+          0,
+          0.15625,
+          0.84375,
+          0.46875,
+          0.84375
+        ]
+      ]
+    }
+  },
+  "collision_shapes": {
+    "property": "half",
+    "values": {
+      "lower": [
+        [
+          0.0625,
+          0,
+          0.0625,
+          0.9375,
+          0.25,
+          0.9375
+        ],
+        [
+          0.125,
+          0.25,
+          0.125,
+          0.875,
+          0.5,
+          0.875
+        ],
+        [
+          0.28125,
+          0.5,
+          0.28125,
+          0.71875,
+          1,
+          0.71875
+        ]
+      ],
+      "upper": [
+        [
+          0.15625,
+          0,
+          0.15625,
+          0.84375,
+          0.46875,
+          0.84375
+        ]
+      ]
+    }
+  },
+  "item": true
+}

@@ -2,6 +2,7 @@ mod give;
 mod altar;
 mod altar_recipes;
 mod fairy;
+mod scarecrow;
 mod gift_box;
 mod shrine;
 mod tombstone;
@@ -412,6 +413,10 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();}
+    fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();}
+    fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
         // 玩家什么都不用点，日志里就能看到卡在哪一步、客户端 tick 还动不动。
@@ -519,6 +524,7 @@ impl Hooks for MaidPort {
     }
 
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
+        let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
@@ -625,6 +631,7 @@ impl Hooks for MaidPort {
         let HostSide::Server(host)=side else{return;};
         if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
         let Some(dim)=event.level.dimension().id(host) else{return;};
+        scarecrow::tick(host,event.level);
         fairy::tick(host,event.level);
         gift_box::tick_level(host,event.level);
         altar::collect_orbs(host,event.level);
@@ -990,9 +997,10 @@ impl Hooks for MaidPort {
     }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
         maid_items::tooltip(host,event.stack,event.lines);
+        if event.stack.item().id(host)==scarecrow::ID{event.lines.push((Text::literal("阻止周围48格内生成女仆妖精（97×97方形范围）"),0xffaaaaaa));}
         if event.stack.item().id(host).ends_with(":film"){maid_film::tooltip(host,event.stack,event.lines);}
         let id=event.stack.item().id(host);
-        if id.starts_with("touhou_little_maid:")&&!matches!(id.as_str(),"touhou_little_maid:wireless_io"|"touhou_little_maid:servant_bell"|"touhou_little_maid:trumpet"|"touhou_little_maid:camera"|"touhou_little_maid:photo"|"touhou_little_maid:smart_slab_init"|"touhou_little_maid:smart_slab_empty"|"touhou_little_maid:kappa_compass"|"touhou_little_maid:entity_id_copy"|"touhou_little_maid:extinguisher"|"touhou_little_maid:maid_egg"|"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big"|"touhou_little_maid:mute_bauble"|"touhou_little_maid:substitute_jizo"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:favorability_tool_add"|"touhou_little_maid:favorability_tool_reduce"|"touhou_little_maid:favorability_tool_full"){
+        if id.starts_with("touhou_little_maid:")&&!matches!(id.as_str(),"touhou_little_maid:wireless_io"|"touhou_little_maid:scarecrow"|"touhou_little_maid:servant_bell"|"touhou_little_maid:trumpet"|"touhou_little_maid:camera"|"touhou_little_maid:photo"|"touhou_little_maid:smart_slab_init"|"touhou_little_maid:smart_slab_empty"|"touhou_little_maid:kappa_compass"|"touhou_little_maid:entity_id_copy"|"touhou_little_maid:extinguisher"|"touhou_little_maid:maid_egg"|"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big"|"touhou_little_maid:mute_bauble"|"touhou_little_maid:substitute_jizo"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:favorability_tool_add"|"touhou_little_maid:favorability_tool_reduce"|"touhou_little_maid:favorability_tool_full"){
             event.lines.push((ui("item_pending"),0xffa0a0a0));
         }
     }
