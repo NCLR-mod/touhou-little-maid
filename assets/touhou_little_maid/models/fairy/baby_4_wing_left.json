@@ -1,0 +1,9 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/fairy/baby_wing_left.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "fairy": "touhou_little_maid:entity/fairy_variants/baby_4"
+  }
+}

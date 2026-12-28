@@ -439,6 +439,7 @@ impl Hooks for MaidPort {
         }
         maid_screen::tick(host);
         altar::client_tick(host);
+        fairy::client_tick(host);
         let seen=SEEN.lock().unwrap_or_else(|e|e.into_inner()).take().unwrap_or_default();
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);

@@ -64,3 +64,20 @@ G=json.loads((R/'docs/original_cushion_geometry.json').read_text())['geometry.mo
 B={b['name']:b for b in G['bones']}
 TEXTURE=64;SCALE=16;TEX_NAME='original_cushion'
 mesh('cushion',list(B.values()))
+
+# The original baby fairy is a separate authored short-proportion geometry.
+G=json.loads((R/'docs/original_baby_fairy_geometry.json').read_text())['minecraft:geometry'][0]
+B={b['name']:b for b in G['bones']}
+TEXTURE=128;SCALE=24;TEX_NAME='fairy_variants/baby_0'
+mesh('baby_body',[b for b in B.values() if b['name'] not in ('wingLeft','wingRight','blink','ChestplateHide')])
+mesh('baby_wing_left',[B['wingLeft']]);mesh('baby_wing_right',[B['wingRight']])
+# Standalone model aliases share the true source meshes while selecting the
+# corresponding unchanged original texture. No custom pixel art is generated.
+for category in ('adult','baby'):
+ for index in range(19):
+  suffix='rick' if index==18 else str(index)
+  if category=='adult' and index==0:continue
+  for part in ('body','wing_left','wing_right'):
+   base=part if category=='adult' else f'baby_{part}'
+   name=f'{category}_{index}_{part}'
+   (R/'models/fairy'/f'{name}.json').write_text(json.dumps({'loader':'neoforge:obj','model':f'touhou_little_maid:models/fairy/{base}.obj','flip_v':True,'shade_quads':False,'textures':{'fairy':f'touhou_little_maid:entity/fairy_variants/{category}_{suffix}'}},indent=2)+'\n')

@@ -1,0 +1,9 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/fairy/wing_right.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "fairy": "touhou_little_maid:entity/fairy_variants/adult_rick"
+  }
+}
