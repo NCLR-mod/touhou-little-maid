@@ -42,3 +42,8 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
 - Work not yet built/tested at this checkpoint.
 - Added three authentic original built-in character models (Hakurei Reimu, Kirisame Marisa, Izayoi Sakuya) with body/head/limb native OBJ parts, simple walk/sit/look/held item poses and a bounded one-handle-per-client-tick load. Existing WineFox remains default. Click model name in management GUI, right-click to cycle backwards; choice persists in world, soul slab and film. External/custom YSM import and the full original online model gallery are still not implemented.
 - Changed cake box, tombstone and cushion to neutral, peaceful-safe native templates to prevent monster categorization/despawn. Grave death fallback preserves owner-locked drops. Static original model UV range and index checks passed for 18 new model parts, 7 actual entity rows passed, 45 item definitions have no missing model/texture links.
+
+### 0.1.98 实际 NCLR 构建验收（2026-12-28）
+- NCLR V2.2.1 SDK `cargo check --locked --lib` 和 `cargo test --locked --lib`（4/4）通过；正式 WASM build/check 通过。
+- 官方生产 verifier: 三套 std 链接、包链接/API/init/registration 通过；ZIP CRC、ID `touhou_little_maid`、WASM SHA512、618 资源逐字节通过。7 个真实实体行、45 个物品模型/贴图检查通过。
+- 正式 HMOD SHA256 `cb7ba1f54e3b78b36050147a40d580c97f4fe8c824137e409e3a7949ee35dc20`。未声明实机视觉或游戏行为测试通过。
