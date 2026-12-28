@@ -15,7 +15,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage,Skin(bool)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<Option<Request>>=Mutex::new(None);
@@ -167,7 +167,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
   }
  }
  label(d,l,5.,223.,&format!("{}/{}",page+1,pages()),muted);
- label(d,l,91.,6.,&loc(host,"maid_panel","Wine Fox"),dark);
+ button(d,l,[90.,4.,70.,14.],l.hit(mouse,[90.,4.,70.,14.]),false,true);label(d,l,93.,7.,&format!("{} > ",super::skins::name(read("skin").unwrap_or(0))),0xffffffff);
  rect(d,l,[90.,20.,70.,90.],0xff151515);
  // Actual entity renderer is used even inside the UI in NCLR.
  let view=l.r(91.,21.,68.,88.);let box_rect=[view[0],view[1],view[0]+view[2],view[1]+view[3]];
@@ -372,6 +372,7 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   }
   return Flow::Cancel
  }
+ if (button==0||button==1)&&l.hit(mouse,[90.,4.,70.,14.]){queue(menu,Action::Skin(button==1));return Flow::Cancel}
  if button==0{
   if l.hit(mouse,[317.,4.,16.,14.]){queue(menu,Action::Close);return Flow::Cancel}
   if l.hit(mouse,[47.,4.,14.,14.]){*page=page.saturating_sub(1);return Flow::Cancel}
@@ -401,6 +402,6 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).take()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Skin(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{4}else{3})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 

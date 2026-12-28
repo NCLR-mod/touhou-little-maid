@@ -62,6 +62,7 @@ fn capture_data(h:&mut dyn ServerHost,e:EntityRef,owner:u128)->Option<Compound>{
  d.insert("bag".into(),Tag::Compound(bag));
  if let Some(home)=inv::HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten(){d.insert("home".into(),Tag::Compound(home));}
  d.insert("pickup".into(),Tag::Int(inv::pickup(h,e.id()) as i32));
+ d.insert("model".into(),Tag::Int(super::skins::chosen(h,e.id())));
  if let Some(n)=e.name(h){d.insert("name".into(),Tag::String(n.as_str().into()));}
  for (i,slot) in inv::EQ.iter().enumerate(){if let Some(s)=l.equipment(h,*slot){d.insert(format!("eq{i}").as_str().into(),Tag::Compound(s.to_nbt(h)?));}}
  Some(d)
@@ -92,6 +93,7 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   if let Some(s)=compound(d,"schedule"){SCHEDULE.set(h,holder,s).map_err(|_|())?;}
   if let Some(s)=compound(d,"home"){inv::HOME.set(h,holder,s).map_err(|_|())?;}
   inv::PICKUP.set(h,holder,int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
+  super::skins::MODEL.set(h,holder,int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
   if int_tag(d,"invulnerable")==Some(1) && !e.set_invulnerable(h,true){return Err(())}
   if let Some(n)=str_tag(d,"name"){e.set_custom_name(h,Some(Text::literal(n))).map_err(|_|())?;}
  }

@@ -6,6 +6,7 @@ mod gift_box;
 mod shrine;
 mod tombstone;
 mod chair;
+mod skins;
 mod log;
 mod range;
 mod maid_items;
@@ -238,6 +239,9 @@ fn render_taisho(entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawConte
 struct WineFoxRenderer;
 impl EntityRenderer for WineFoxRenderer {
     fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+        let wait=CLIENT_WAIT.lock().unwrap_or_else(|e|e.into_inner()).as_ref().is_some_and(|s|s.contains(&entity.id));
+        SEEN.lock().unwrap_or_else(|e|e.into_inner()).get_or_insert_with(HashSet::new).insert(entity.id);
+        if let Some(result)=skins::render(entity,wait,draw){if result.is_ok(){DRAW_OK.fetch_add(1,Relaxed);}else{DRAW_ERR.fetch_add(1,Relaxed);}return Ok(());}
         let Some(models) = model_handle() else {
             DRAW_ERR.fetch_add(1, Relaxed);
             // Returning Err disables this type's renderer until a resource reload.
@@ -351,6 +355,7 @@ impl Hooks for MaidPort {
         event.models.extend(gift_box::models());
         event.models.extend(tombstone::models());
         event.models.extend(chair::models());
+        event.models.extend(skins::models());
     }
 
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut RegisterEntityRenderersEvent<'_>) {
@@ -370,6 +375,7 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        skins::reset();
     }
 
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
@@ -380,6 +386,7 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        skins::reset();
     }
 
     fn client_resources_reloaded(&self, host: &mut dyn ClientHost, _: &mut ClientResourcesReloadedEvent) {
@@ -391,6 +398,7 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        skins::reset();
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
@@ -424,6 +432,7 @@ impl Hooks for MaidPort {
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);
         rig::client_tick(host,&seen);
+        skins::client_tick(host,&seen);
         if trace { log::crumb(host, &format!("T{n} rig")); }
         speech::client_tick(host,&seen);
         if trace { log::crumb(host, &format!("T{n} speech")); }
@@ -827,6 +836,12 @@ impl Hooks for MaidPort {
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&(3..=4).contains(&event.button){
+            let chosen=skins::cycle(host,session.entity,event.button==4);
+            if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("已切换模型：{}",skins::name(chosen))));}
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
+            let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==2 {
             session.bag_page^=1;session.selected=None;
             self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
@@ -944,6 +959,8 @@ impl Hooks for MaidPort {
     fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{range::impact(h,e)}
     fn living_drops(&self,host:&mut dyn ServerHost,event:&mut LivingDropsEvent<'_>)->Flow{
         if event.kind==MAID{tombstone::capture(host,event.entity,event.drops);}
+        if event.kind==tombstone::KIND{tombstone::fallback_drops(host,event.entity,event.drops);}
+        if event.kind==chair::KIND{chair::drop_if_killed(host,event.entity,event.drops);}
         Flow::Continue
     }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){

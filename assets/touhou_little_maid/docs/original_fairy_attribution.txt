@@ -6,3 +6,4 @@ Converted model meshes are distributed under the same license. Geometry rendered
 The cake_box and shrine original geometries and textures are also from the same CC BY-NC-SA 4.0 official project assets. Converted OBJ meshes retain the same attribution and license.
 Tombstone model and Overworld texture: same original Touhou Little Maid 1.20 CC BY-NC-SA 4.0 assets. Mesh translated to native OBJ without redrawing.
 Default cushion model and texture come from the official Touhou Little Maid 1.20 built-in model pack (CC BY-NC-SA 4.0). Original texture unchanged.
+Default Hakurei Reimu, Kirisame Marisa, Izayoi Sakuya models and textures: Touhou Little Maid built-in official model pack 1.0.0, creators listed in docs/original_skins/pack_metadata.json (Succinum, Pajinyi, Hoishi, ZeniCrow, Paulzzh, Tian_mi, CrystalizedSun, FumoLover), CC BY-NC-SA 4.0, original geometry and texture retained with offline OBJ translation.

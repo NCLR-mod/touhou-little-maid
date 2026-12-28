@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:shulker",
+  "template": "minecraft:villager",
   "width": 2.0,
   "height": 2.0,
   "shadow_radius": 0.6,
@@ -11,5 +11,6 @@
   },
   "attributes": {
     "minecraft:max_health": 20
-  }
+  },
+  "allowed_in_peaceful": true
 }

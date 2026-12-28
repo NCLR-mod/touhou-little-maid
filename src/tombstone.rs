@@ -76,3 +76,9 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
  if remain==0{let _=e.discard(h);}
  let _=p.action_bar(h,Text::literal(format!("取回 {recovered} 组，剩余 {remain} 组。")));true
 }
+
+pub fn fallback_drops(h:&mut dyn ServerHost,id:u32,drops:&mut Vec<ItemDrop>){
+ let owner=super::owner_id(h,id);let n=drops.len();
+ super::maid_inventory::drop_storage(h,id,drops);
+ for d in &mut drops[n..]{d.target=owner;d.age=ItemDrop::UNLIMITED_LIFETIME;}
+}

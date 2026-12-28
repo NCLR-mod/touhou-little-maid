@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:shulker",
+  "template": "minecraft:villager",
   "width": 0.875,
   "height": 0.1875,
   "shadow_radius": 0.22,
@@ -18,5 +18,6 @@
     "hurt": "none",
     "death": "none",
     "step": "none"
-  }
+  },
+  "allowed_in_peaceful": true
 }

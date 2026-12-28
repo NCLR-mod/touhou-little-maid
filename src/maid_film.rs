@@ -13,6 +13,7 @@ pub fn make(host:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
     maid.insert("name".into(),Tag::String(name.as_str().into()));
     maid.insert("favor".into(),Tag::Int(maid_inventory::favor(host,id)));
     maid.insert("work".into(),Tag::Int(maid_inventory::work_mode(host,id) as i32));
+    let model=super::skins::chosen(host,id);maid.insert("model".into(),Tag::Int(model));maid.insert("skin".into(),Tag::String(super::skins::name(model).into()));
     maid.insert("uuid".into(),Tag::String(id.to_string().as_str().into()));
     maid.insert("owner".into(),Tag::String(format!("{:032x}",super::owner_id(host,id)?).as_str().into()));
     if let Some(identity)=super::maid_items::identity(host,e){maid.insert("identity".into(),Tag::String(identity.as_str().into()));}
@@ -70,6 +71,7 @@ pub fn tooltip(host:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
 pub fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,d:&Compound)->Result<(),()> {
  let holder=Holder::Entity(e.id());
  super::OWNER.set(h,holder,format!("{:032x}",p.uuid())).map_err(|_|())?;
+ super::skins::MODEL.set(h,holder,super::maid_items::int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
  let favor=super::maid_items::int_tag(d,"favor").unwrap_or(0).clamp(0,384);
  maid_inventory::FAVOR.set(h,holder,favor).map_err(|_|())?;maid_inventory::update_favor_attributes(h,e,favor);
  if let Some(l)=h.living(e){if let Some(max)=l.max_health(h){let _=l.set_health(h,max);}}

@@ -112,6 +112,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   let mut data:Compound=[("work".into(),Tag::Int(work as i32)),("favor".into(),Tag::Int(points)),("page".into(),Tag::Int(page as i32)),("selected".into(),Tag::Int(selected.map_or(-1,|i|i as i32)))].into();
   data.insert("view".into(),Tag::Int(view as i32));
   data.insert("bag_page".into(),Tag::Int(bag_page as i32));
+  data.insert("skin".into(),Tag::Int(super::skins::chosen(host,id)));
   data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));
   if work==21 {data.insert("board".into(),Tag::String(super::maid_board::board(host,id).as_str().into()));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}

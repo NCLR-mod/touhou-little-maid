@@ -68,3 +68,9 @@ pub fn manage_maid(h:&mut dyn ServerHost,maid:EntityRef,wait:bool,fish:bool){
   }
  }
 }
+
+pub fn drop_if_killed(h:&mut dyn ServerHost,id:u32,drops:&mut Vec<ItemDrop>){
+ if let (Some(pos),Some(stack))=(h.entity(id).and_then(|e|e.position(h)),super::maid_items::new_stack(h,"chair")){
+  let mut d=ItemDrop::new(stack,pos,[0.,0.1,0.],10);d.target=super::owner_id(h,id);drops.push(d);
+ }
+}
