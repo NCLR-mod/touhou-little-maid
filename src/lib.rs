@@ -1,6 +1,7 @@
 mod give;
 mod altar;
 mod altar_recipes;
+mod original_loot;
 mod fairy;
 mod scarecrow;
 mod gift_box;
@@ -523,6 +524,7 @@ impl Hooks for MaidPort {
         Flow::Continue
     }
 
+    fn loot_table_load(&self,_:&dyn DataLoadContext,event:&mut LootTableLoadEvent<'_>){original_loot::modify(event);}
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
