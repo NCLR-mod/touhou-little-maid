@@ -41,7 +41,6 @@ pub fn take(host:&mut dyn ServerHost,level:LevelRef,id:u32)->Result<ItemStack,()
     let Ok(mut data)=maid_inventory::storage(host,id) else {return Err(())};
     let Some(found)=matched(host,level,&data) else {return Err(())};
     let mut out=found.output.clone();
-    let pack=peek(&data,maid_inventory::PACK_INDEX);
     let cap=maid_inventory::local_capacity(host,&data);
     if cap==0 {return Err(())}
     let mut target=None;

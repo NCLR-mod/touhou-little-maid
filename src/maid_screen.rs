@@ -341,9 +341,10 @@ pub fn press(host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_
  let mut v=VIEW.lock().unwrap_or_else(|e|e.into_inner());
  let Some((m,l,page))=v.as_mut()else{return Flow::Cancel};if *m!=menu{return Flow::Cancel}
  let mouse=event.screen.mouse;let view=view_of(host,menu);let device=device_kind(host,menu);
- press_at(menu,*l,page,mouse,event.button,view,device)
+ let bag_has_page=menu.slot(host,inv::BACKPACK).flatten().is_some_and(|s|inv::capacity(host,&s)>36);
+ press_at(menu,*l,page,mouse,event.button,view,device,bag_has_page)
 }
-fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:usize,device:usize)->Flow{
+fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:usize,device:usize,bag_has_page:bool)->Flow{
  if view!=0 {
   if button==0 {
    match view {
@@ -381,7 +382,7 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   if l.hit(mouse,[90.,211.,22.,15.]){queue(menu,Action::Click(inv::VOICE,false));return Flow::Cancel}
   if l.hit(mouse,[113.,211.,23.,15.]){queue(menu,Action::Home);return Flow::Cancel}
   if l.hit(mouse,[137.,211.,23.,15.]){queue(menu,Action::Pickup);return Flow::Cancel}
-  if l.hit(mouse,[245.,4.,69.,14.])&&menu.slot(host,inv::BACKPACK).flatten().is_some_and(|s|inv::capacity(host,&s)>36){queue(menu,Action::BagPage);return Flow::Cancel}
+  if l.hit(mouse,[245.,4.,69.,14.])&&bag_has_page{queue(menu,Action::BagPage);return Flow::Cancel}
   for row in 0..PAGE{let i=*page*PAGE+row;if i<task_total()&&l.hit(mouse,task_rect(row)){
    if (3..=7).contains(&i){queue(menu,Action::Attack(i));}else if super::maid_work::supported(i){queue(menu,Action::Work(i));}else if let Some(action)=task_info(i).2{queue(menu,Action::Click(action,false));}return Flow::Cancel
   }}
