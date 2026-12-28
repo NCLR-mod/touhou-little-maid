@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/shrine.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "shrine": "touhou_little_maid:block/original_shrine",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

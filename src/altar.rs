@@ -119,13 +119,45 @@ pub fn click(h:&mut dyn ServerHost,event:&mut RightClickBlockEvent<'_>)->Option<
  Some(Flow::Cancel)
 }
 pub fn use_power(h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack)->bool{
- let old=points(h,p.uuid());if old>=500{msg(h,p,"P 点已达上限 5.00。");return true}
+ let old=points(h,p.uuid());
  let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:p.uuid(),hand}));
  let gain=8.min(500-old);
  let ok=h.transaction(|h,tx|{if place.extract(h,tx,&ItemResource::of(stack),1)!=1{return Err(())}POWER.set(h,Holder::Player(p.uuid()),old+gain).map_err(|_|())}).is_ok();
- if ok{let _=p.entity().play_sound(h,"minecraft:entity.experience_orb.pickup",0.5,1.2);msg(h,p,format!("P 点：{:.2}/5.00",(old+gain) as f32/100.));}true
+ if ok{if gain<8{let _=p.give_experience_points(h,((8-gain)/4)as u32);}let _=p.entity().play_sound(h,"minecraft:entity.experience_orb.pickup",0.5,1.2);msg(h,p,format!("P 点：{:.2}/5.00",(old+gain) as f32/100.));}true
 }
 #[test]fn recipes_and_rotation(){
  let mut names=COMMON.iter().map(|s|s.to_string()).collect::<Vec<_>>();names.push("minecraft:diamond".into());assert_eq!(recipe(&names),Some(false));names[5]="touhou_little_maid:film".into();assert_eq!(recipe(&names),Some(true));names[4]="minecraft:dirt".into();assert_eq!(recipe(&names),None);
  let c=[10,30,10];assert_eq!(at(c,0,4,3,0),c);assert_eq!(at(c,1,0,2,2),[8,29,6]);assert_eq!(WOOL.len()+POSTS.len()*3,38);
+}
+
+// Fairy drops represent real auto-collected power orbs. Native item entities
+// provide a robust saveable visual carrier; ordinary P items remain usable.
+pub fn collect_orbs(h:&mut dyn ServerHost,level:LevelRef){
+ let mut collected=std::collections::HashSet::new();
+ for p in h.players().server_players().into_iter().filter(|p|p.level(h)==Some(level)&&matches!(p.game_mode(h),Some(GameMode::Survival|GameMode::Adventure))).take(8).collect::<Vec<_>>(){
+  let Some(a)=p.entity().position(h)else{continue};
+  let Some(near)=level.entities_in(h,[a[0]-1.5,a[1]-0.5,a[2]-1.5],[a[0]+1.5,a[1]+2.,a[2]+1.5])else{continue};
+  for e in near.into_iter().take(24){
+   if collected.contains(&e.id()){continue}let Some(item)=h.item_entity(e)else{continue};
+   let Some(s)=item.stack(h)else{continue};if s.item().id(h)!="touhou_little_maid:power_point"||super::maid_items::int_tag(&super::maid_items::sub(h,&s),"fairy_orb")!=Some(1){continue}
+   if item.target(h).is_some(){continue}
+   let old=points(h,p.uuid());let value=(s.count() as i32*8).clamp(0,512);let gain=value.min(500-old);
+   if POWER.set(h,Holder::Player(p.uuid()),old+gain).is_err(){continue}
+   if !e.discard(h){let _=POWER.set(h,Holder::Player(p.uuid()),old);continue}
+   collected.insert(e.id());if gain<value{let _=p.give_experience_points(h,((value-gain)/4)as u32);}
+   let _=p.entity().play_sound(h,"minecraft:entity.experience_orb.pickup",0.5,1.2);
+  }
+ }
+}
+static HUD:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(-1);
+pub fn client_tick(h:&mut dyn ClientHost){
+ use std::sync::atomic::Ordering::Relaxed;
+ let value=h.local_player().filter(|p|h.living(p.entity()).and_then(|l|l.equipment(h,EquipmentSlot::MainHand)).is_some_and(|s|matches!(s.item().id(h).as_str(),"touhou_little_maid:hakurei_gohei"|"touhou_little_maid:sanae_gohei"))).map(|p|POWER.get_existing(h,Holder::Player(p.uuid())).ok().flatten().unwrap_or(0)).unwrap_or(-1);
+ HUD.store(value,Relaxed);
+}
+pub fn hud(e:&mut GuiRenderPostEvent<'_>){
+ use std::sync::atomic::Ordering::Relaxed;
+ let p=HUD.load(Relaxed);if p<0||e.gui_hidden{return}
+ e.batch.fill([5.,5.,74.,20.],0x9a171317);e.batch.fill([8.,18.,68.,3.],0xff482736);e.batch.fill([8.,18.,68.*(p as f32/500.).clamp(0.,1.),3.],0xffed4b58);
+ e.batch.text(&format!("P {:.2}/5.00",p as f32/100.),[8.,7.],0xffffeeee,true);
 }

@@ -23,3 +23,8 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
 - Added home radius / follow toggle and pickup toggle, passive 9-slot inventory without a backpack, reserved existing expanded backpack indices for compatibility; native ground equip disabled. Home state and pickup preserved in portable slabs; distance-follow teleport seeks safe loaded blocks.
 - Bow, arrow crossbow, trident and maid danmaku now use physical engine projectiles rather than immediate damage, with friendly-impact protection. Firework crossbow remains a simplified effect. Existing fishing/work, affection, cook/brew, GUI and assets retained.
 - Remaining parity work: 45-slot full backpack migration, altar floating item display, shrine/grave recovery, true PowerPoint orb pickup, fairy spawn/variants, rideable cushion and skin selector. These are not represented as finished.
+
+## Third pass
+- Original shrine visual and collision shapes, owner-bound film storage, sneak retrieval, health-threshold revival (creative bypass; survival health reduced to 0.25, matching official source). NCLR sanctuary crafting recipe is an explicitly documented accessibility fallback until original structure loot is ported. Player escrow prevents loss if shrine is removed; no floating film rendering yet.
+- Fairy dropped power tokens now credit P automatically near survival/adventure players; overflow converts to XP at original 4:1 ratio. Ordinary right-click P tokens still work. Gohei holding displays P HUD when GUI is visible.
+- Source art: original new_maid_fairy, cake_box and shrine geo/texture from TartaricAcid's CC BY-NC-SA 4.0 assets. No generated textures; OBJ geometry derived from original data. 

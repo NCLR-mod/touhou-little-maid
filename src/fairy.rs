@@ -16,7 +16,8 @@ pub fn drop_power(h:&mut dyn ServerHost,id:u32){
  let Some(e)=h.entity(id)else{return};
  let (Some(l),Some(p),Some(mut s))=(e.level(h),e.position(h),super::maid_items::new_stack(h,"power_point"))else{return};
  if s.set_count(2).is_err(){return}
- let _=l.spawn_item(h,p[0],p[1]+0.3,p[2],s,10);
+ let Some(s)=super::maid_items::tagged(h,s,[("fairy_orb".into(),Tag::Int(1))].into())else{return};
+ let _=l.spawn_item(h,p[0],p[1]+0.3,p[2],s,20);
 }
 fn player_ok(h:&dyn ServerHost,p:PlayerRef,l:LevelRef)->bool{
  p.level(h)==Some(l)&&p.is_fake(h)==Some(false)&&matches!(p.game_mode(h),Some(GameMode::Survival|GameMode::Adventure))

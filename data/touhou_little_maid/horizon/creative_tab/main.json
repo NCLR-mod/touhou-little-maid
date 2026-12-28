@@ -42,6 +42,7 @@
     "touhou_little_maid:entity_id_copy",
     "touhou_little_maid:owner_conversion_tool",
     "touhou_little_maid:fairy_spawn_egg",
-    "touhou_little_maid:power_point"
+    "touhou_little_maid:power_point",
+    "touhou_little_maid:shrine"
   ]
 }

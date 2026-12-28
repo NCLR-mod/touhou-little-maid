@@ -3,6 +3,7 @@ mod altar;
 mod altar_recipes;
 mod fairy;
 mod gift_box;
+mod shrine;
 mod log;
 mod range;
 mod maid_items;
@@ -406,6 +407,7 @@ impl Hooks for MaidPort {
             if trace { log::crumb(host, &format!("T{n} refresh ok={}", model_handle().is_some())); }
         }
         maid_screen::tick(host);
+        altar::client_tick(host);
         let seen=SEEN.lock().unwrap_or_else(|e|e.into_inner()).take().unwrap_or_default();
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);
@@ -421,6 +423,7 @@ impl Hooks for MaidPort {
         if trace { log::crumb(host, &format!("T{n} done")); }
     }
 
+    fn gui_render_post(&self,_:&dyn ClientHost,e:&mut GuiRenderPostEvent<'_>){altar::hud(e)}
     fn render_name_tag(&self,host:&dyn ClientHost,event:&mut RenderNameTagEvent<'_>){
         speech::name_tag(host,event);
     }
@@ -505,7 +508,7 @@ impl Hooks for MaidPort {
     }
 
     fn right_click_block(&self,side:HostSide<'_>,event:&mut RightClickBlockEvent<'_>)->Flow{
-      let HostSide::Server(h)=side else{return Flow::Continue};altar::click(h,event).unwrap_or(Flow::Continue)
+      let HostSide::Server(h)=side else{return Flow::Continue};shrine::click(h,event).or_else(||altar::click(h,event)).unwrap_or(Flow::Continue)
     }
 
     fn entity_join_level(
@@ -585,6 +588,7 @@ impl Hooks for MaidPort {
         let Some(dim)=event.level.dimension().id(host) else{return;};
         fairy::tick(host,event.level);
         gift_box::tick_level(host,event.level);
+        altar::collect_orbs(host,event.level);
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
         for (uuid,session) in &active {
