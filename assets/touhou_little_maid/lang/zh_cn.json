@@ -263,9 +263,9 @@
   "item.touhou_little_maid.smart_slab": "魂符",
   "item.touhou_little_maid.trumpet": "小号",
   "item.touhou_little_maid.wireless_io": "§6隙间",
-  "item.touhou_little_maid.favorability_tool_add": "好感度工具",
-  "item.touhou_little_maid.favorability_tool_full": "好感度工具",
-  "item.touhou_little_maid.favorability_tool_reduce": "好感度工具",
+  "item.touhou_little_maid.favorability_tool_add": "好感度工具（增加）",
+  "item.touhou_little_maid.favorability_tool_full": "好感度工具（加满）",
+  "item.touhou_little_maid.favorability_tool_reduce": "好感度工具（减少）",
   "item.touhou_little_maid.kappa_compass": "河童的罗盘",
   "item.touhou_little_maid.servant_bell": "仆人铃",
   "item.touhou_little_maid.monster_list": "妖怪名单（移除）",
@@ -1261,5 +1261,7 @@
   "task.touhou_little_maid.brew.desc": "女仆会用背包里的药水和材料熬药水；有玻璃瓶且身边有水时会先装水，再用地狱疣、糖、蜘蛛眼等配料酿出效果药水",
   "item.touhou_little_maid.fairy_spawn_egg": "妖精女仆刷怪蛋",
   "item.touhou_little_maid.power_point": "P 点",
-  "item.touhou_little_maid.fairy_danmaku": "弹幕"
+  "item.touhou_little_maid.fairy_danmaku": "弹幕",
+  "nclr.touhou_little_maid.transfer_failed": "存取失败，物品未移动。请重新选择物品。",
+  "nclr.touhou_little_maid.favor_gain": "好感度：%s/384"
 }

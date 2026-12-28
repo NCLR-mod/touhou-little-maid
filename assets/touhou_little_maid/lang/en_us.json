@@ -1261,5 +1261,7 @@
   "task.touhou_little_maid.brew.desc": "The maid brews potions from bottles and ingredients in her backpack, filling a bottle from nearby water first if needed",
   "item.touhou_little_maid.fairy_spawn_egg": "Fairy Maid Spawn Egg",
   "item.touhou_little_maid.power_point": "Power Point",
-  "item.touhou_little_maid.fairy_danmaku": "Danmaku"
+  "item.touhou_little_maid.fairy_danmaku": "Danmaku",
+  "nclr.touhou_little_maid.transfer_failed": "Transfer failed; no items moved. Select the item again.",
+  "nclr.touhou_little_maid.favor_gain": "Favorability: %s/384"
 }

@@ -853,7 +853,7 @@ impl Hooks for MaidPort {
               }
               (0,i) if ((i<9&&(session.view==1||i<3))||(54..90).contains(&i))=>{
                 if let Some(menu)=host.menu(event.uuid,event.window){
-                  session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,i,session.view);
+                  session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,i,session.view,event.button==1);
                 }
                 touched=true;
               }
@@ -993,7 +993,7 @@ impl Hooks for MaidPort {
                 session.selected=None;
               },
               _=>{if let Some(menu)=host.menu(event.uuid,event.window){
-                session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,index,session.view);
+                session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,index,session.view,event.button==1);
               }}
             }
           }
@@ -1026,7 +1026,7 @@ impl Hooks for MaidPort {
     fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){maid_screen::render(host,event);}
     fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{maid_screen::press(host,event)}
     fn screen_mouse_button_released_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonReleasedPreEvent<'_>)->Flow{
-        if maid_screen::valid(host,event.screen).is_some(){Flow::Cancel}else{Flow::Continue}
+        maid_screen::release(host,event)
     }
     fn screen_mouse_scrolled_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->Flow{maid_screen::scroll(host,event)}
     fn screen_closing(&self,_:&dyn ClientHost,_:&mut ScreenClosingEvent<'_>){maid_screen::clear();}

@@ -170,7 +170,7 @@ fn read(host:&mut dyn ServerHost,data:&StackList<ItemResource>,s:&Slot)->Option<
 fn same(a:&Option<ItemStack>,b:&Option<ItemStack>)->bool{match(a,b){(None,None)=>true,(Some(a),Some(b))=>a.count()==b.count()&&ItemResource::of(a).matches(b),_=>false}}
 fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResource>,s:&Slot,old:&Option<ItemStack>,new:&Option<ItemStack>)->Result<(),()>{
  match s{
- Slot::Bag(i)=>{if data.len()<=*i{data.resize(*i+1,None);}data[*i]=new.as_ref().map(|s|(ItemResource::of(s),s.count()));}
+ Slot::Bag(i)=>{if !same(&peek(data,*i),old){return Err(())}if data.len()<=*i{data.resize(*i+1,None);}data[*i]=new.as_ref().map(|s|(ItemResource::of(s),s.count()));}
  Slot::Ender(uuid,i)=>{
   let player=host.player(*uuid).ok_or(())?;
   if !same(&ender_slot(host,*uuid,*i),old){return Err(())}
@@ -183,6 +183,15 @@ fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResour
    // wandering-trader template. setItemSlot writes the living slot directly.
    if living.set_equipment(host,*slot,new.clone())!=Ok(true){return Err(())}
  }
+ Slot::Place(ItemPlace::PlayerSlot{player,slot})=>{
+   // The authoritative player inventory setter is journaled by the NCLR
+   // host, including guest players. Do not clear/reinsert via an inventory
+   // capability which can redirect an insertion to a different slot.
+   let p=host.player(*player).ok_or(())?;
+   if !(0..36).contains(slot)||!same(&s_place(*player,*slot).stack(host),old){return Err(())}
+   p.set_inventory_slot(host,*slot as u32,new.clone()).map_err(|_|())?;
+   if !same(&s_place(*player,*slot).stack(host),new){return Err(())}
+ }
  Slot::Place(p)=>{
    let strict=ItemPlace::Strict(Box::new(p.clone()));
    if !same(&p.stack(host),old){return Err(())}
@@ -192,6 +201,7 @@ fn write(host:&mut dyn ServerHost,tx:&Transaction,data:&mut StackList<ItemResour
  }
  }Ok(())
 }
+fn s_place(player:u128,slot:i32)->ItemPlace{ItemPlace::PlayerSlot{player,slot}}
 fn with_count(s:&ItemStack,n:u32)->Option<ItemStack>{if n==0{return None}let mut s=s.clone();s.set_count(n).ok()?;Some(s)}
 fn armor_slot(host:&dyn Host,stack:&ItemStack)->Option<EquipmentSlot>{
  let id=stack.item().id(host);
@@ -221,7 +231,7 @@ fn max_for(host:&dyn Host,s:&Slot,stack:&ItemStack)->u32{
  Slot::Bag(i) if *i==PACK_INDEX=>if capacity(host,stack)>0{1}else{0},
  Slot::Bag(i) if (BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(i)=>if bauble(host,stack){1}else{0},
  Slot::Place(ItemPlace::Equipment{slot,..})=>match slot{
- EquipmentSlot::MainHand|EquipmentSlot::OffHand=>max,
+ EquipmentSlot::MainHand|EquipmentSlot::OffHand=>1,
  _=>{let want=match slot{EquipmentSlot::Head=>"head",EquipmentSlot::Chest=>"chest",EquipmentSlot::Legs=>"legs",EquipmentSlot::Feet=>"feet",_=>""};
  if armor_slot(host,stack)==Some(*slot){1}else{let _=want;0}}
  },
@@ -237,7 +247,7 @@ fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
 }
 /// Click-to-select and click-to-place. All actual item movement happens on the server.
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
-pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize)->Option<usize>{
+pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize,right:bool)->Option<usize>{
  let id=e.id();
  let Ok(mut data)=storage(host,id)else{return selected};
  let pack=peek(&data,PACK_INDEX);
@@ -253,13 +263,25 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
  let a=read(host,&data,&src);
  let Some(ref stack)=a else{return None};
  if !may_remove(&data,from)||!may_remove(&data,index){return Some(from)}
- if !accepts(host,&dst,stack)||b.as_ref().is_some_and(|s|!accepts(host,&src,s)){return Some(from)}
- // Swaps are committed together, including the player's inventory and equipment.
+ // Same-item deposits stack up to the destination limit; a right click
+ // transfers one item. A different item swaps only when BOTH slots accept it.
+ let (new_a,new_b)=if b.as_ref().is_none_or(|v|ItemResource::of(stack).matches(v)){
+  let existing=b.as_ref().map_or(0,ItemStack::count);
+  let cap=max_for(host,&dst,stack);
+  let Some(n)=deposit_count(stack.count(),existing,cap,right)else{return Some(from)};
+  let Some(dest)=with_count(stack,existing+n)else{return Some(from)};
+  let rest=with_count(stack,stack.count()-n);
+  if !accepts(host,&dst,&dest){return Some(from)}
+  (rest,Some(dest))
+ }else{
+  if right||!accepts(host,&dst,stack)||b.as_ref().is_some_and(|v|!accepts(host,&src,v)){return Some(from)}
+  (b.clone(),a.clone())
+ };
+ // One exact replacement per slot. Host player writes and attachment writes
+ // are journaled together, so an error rolls the transfer back.
  let result=host.transaction(|h,tx|{
-  write(h,tx,&mut data,&src,&a,&None)?;
-  write(h,tx,&mut data,&dst,&b,&None)?;
-  write(h,tx,&mut data,&src,&None,&b)?;
-  write(h,tx,&mut data,&dst,&None,&a)?;
+  write(h,tx,&mut data,&src,&a,&new_a)?;
+  write(h,tx,&mut data,&dst,&b,&new_b)?;
   if matches!(src,Slot::Bag(_))||matches!(dst,Slot::Bag(_)){
    BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;
   }
@@ -272,8 +294,18 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
   if let Slot::Place(ItemPlace::Equipment{entity,slot})=&dst {
    if let Some(l)=host.entity(*entity).and_then(|e|host.living(e)){let _=l.set_equipment(host,*slot,b.clone());}
   }
+  if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("transfer_failed"));}
   Some(from)
- }else{None}
+ }else if new_a.is_some()&&new_b.as_ref().is_some_and(|v|ItemResource::of(stack).matches(v))&&!b.as_ref().is_some_and(|v|!ItemResource::of(stack).matches(v)){Some(from)}else{None}
+}
+fn deposit_count(source:u32,dest:u32,capacity:u32,right:bool)->Option<u32>{
+ let n=source.min(capacity.saturating_sub(dest)).min(if right{1}else{u32::MAX});(n>0).then_some(n)
+}
+#[test]fn bag_deposit_conserves_items(){
+ for (src,dst,cap,right,expect) in [(64,0,64,false,Some(64)),(20,60,64,false,Some(4)),(20,60,64,true,Some(1)),(2,64,64,false,None),(64,0,1,false,Some(1)),(0,0,64,false,None)]{
+  assert_eq!(deposit_count(src,dst,cap,right),expect);
+  if let Some(n)=expect{assert_eq!(src-n+dst+n,src+dst);assert!(dst+n<=cap);}
+ }
 }
 pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
@@ -358,16 +390,21 @@ fn eat_effect(host:&mut dyn ServerHost,e:EntityRef,n:f32){
  if let Some(l)=host.living(e){let _=l.heal(host,n);}
  e.play_sound(host,"minecraft:entity.generic.eat",0.8,1.);
 }
-/// Feed one item held by the owner. Food is only consumed when the maid is injured.
+/// Owner meals can heal or build affinity even at full health, on original meal cooldown.
 pub fn feed_held(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
  let Some(stack)=place.stack(host)else{return false};
  let Some(n)=food_value(host,&stack)else{return false};
- if !needs_healing(host,e){return false}
+ if !needs_healing(host,e)&&!meal_ready(host,e){return false}
  let r=ItemResource::of(&stack);
  let creative=player.has_infinite_materials(host)==Some(true);
  if host.transaction(|h,tx|{if creative||place.extract(h,tx,&r,1)==1{Ok(())}else{Err(())}}).is_err(){return false}
- eat_effect(host,e,n);true
+ eat_effect(host,e,n);
+ if favor_apply(host,e,"meal",1,3600){
+  let points=favor(host,e.id());let _=player.action_bar(host,Text::translate("nclr.touhou_little_maid.favor_gain",vec![Text::literal(points.to_string())]));
+  e.play_sound(host,"minecraft:entity.experience_orb.pickup",0.55,1.25);
+ }
+ true
 }
 /// 原版娱乐方块：书架 / 电脑 / 键盘，女仆用一下结算 PLAY 好感（+2，冷却 24000）。
 pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
@@ -375,7 +412,8 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
  let Some(stack)=place.stack(host)else{return false};
  let id=stack.item().id(host);
  if !matches!(id.as_str(),"touhou_little_maid:bookshelf"|"touhou_little_maid:computer"|"touhou_little_maid:keyboard"){return false}
- if !favor_apply(host,e,"play",2,24000){return false}
+ let key=id.rsplit(':').next().unwrap_or("play");
+ if !favor_apply(host,e,key,2,24000){return false}
  e.play_sound(host,match id.as_str(){
   "touhou_little_maid:computer"|"touhou_little_maid:keyboard"=>"minecraft:block.note_block.pling",
   _=>"minecraft:block.note_block.harp",
@@ -384,7 +422,7 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
 }
 /// Eat one food from the equipped backpack, respecting its capacity.
 pub fn eat_from_pack(host:&mut dyn ServerHost,e:EntityRef)->bool{
- if !needs_healing(host,e){return false}
+ if !needs_healing(host,e)&&!meal_ready(host,e){return false}
  let Ok(mut data)=storage(host,e.id())else{return false};
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  for i in bag_indices(cap) {
@@ -586,7 +624,8 @@ static FAVOR_CD:AttachmentType<Compound>=AttachmentType{
  codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),
  copy_on_death:false,sync:false
 };
-const CD_KEYS:[&str;5]=["meal","sleep","play","gomoku","death"];
+const CD_KEYS:[&str;8]=["meal","sleep","play","gomoku","death","bookshelf","computer","keyboard"];
+fn meal_ready(h:&mut dyn ServerHost,e:EntityRef)->bool{favor(h,e.id())<384&&cd_get(h,e.id(),"meal")<=0}
 fn cd_get(host:&mut dyn ServerHost,id:u32,key:&str)->i32 {
  let holder=Holder::Entity(id);
  let Ok(Some(d))=FAVOR_CD.get_existing(host,holder) else{return 0};
@@ -640,8 +679,16 @@ pub fn favor_lose(host:&mut dyn ServerHost,e:EntityRef,dec:i32)->i32 {
 /// 带冷却的好感度收益（原版 apply），返回是否真的结算。
 pub fn favor_apply(host:&mut dyn ServerHost,e:EntityRef,cd:&str,point:i32,cooldown:i32)->bool {
  if cd_get(host,e.id(),cd)>0 {return false}
- favor_add(host,e,point);
- cd_put(host,e.id(),cd,cooldown);
+ let old=favor(host,e.id());let next=(old+point).clamp(0,384);
+ if next==old{return false}
+ let holder=Holder::Entity(e.id());
+ if host.transaction(|h,_|{
+  FAVOR.set(h,holder,next).map_err(|_|())?;
+  let mut d=FAVOR_CD.get_existing(h,holder).map_err(|_|())?.unwrap_or_default();
+  d.insert(cd.into(),Tag::Int(cooldown));
+  FAVOR_CD.set(h,holder,d).map_err(|_|())
+ }).is_err(){return false}
+ update_favor_attributes(host,e,next);
  true
 }
 /// 女仆死亡扣好感：原版 DEATH 为 -2，冷却 12000。
@@ -666,6 +713,7 @@ pub fn favor_tool(host:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->b
  let next=if op==2{384}else{(old+op*step).clamp(0,384)};
  if FAVOR.set(host,holder,next).is_ok(){
   update_favor_attributes(host,e,next);
+  let _=p.action_bar(host,Text::translate("nclr.touhou_little_maid.favor_gain",vec![Text::literal(next.to_string())]));
   e.play_sound(host,"minecraft:entity.player.levelup",0.5,1.);
  }
  true

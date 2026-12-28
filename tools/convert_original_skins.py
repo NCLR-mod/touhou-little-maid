@@ -5,9 +5,9 @@ bounded native animation; original cube UVs and authored pixels retained."""
 import json,math
 from pathlib import Path
 R=Path(__file__).resolve().parents[1]/'assets/touhou_little_maid'
-NAMES=['hakurei_reimu','kirisame_marisa','izayoi_sakuya','remilia_scarlet','flandre_scarlet','konpaku_youmu','saigyouji_yuyuko','kochiya_sanae','cirno','alice_margatroid','patchouli_knowledge','reisen_udongein_inaba','houraisan_kaguya','yukari_yakumo','komeiji_koishi','komeiji_satori']
-LABELS=['博丽灵梦','雾雨魔理沙','十六夜咲夜','蕾米莉亚','芙兰朵露','魂魄妖梦','西行寺幽幽子','东风谷早苗','琪露诺','爱丽丝','帕秋莉','铃仙','蓬莱山辉夜','八云紫','古明地恋','古明地觉']
-PARTS=['head','body','armRight','armLeft','legRight','legLeft','wingRight','wingLeft','float']
+NAMES=['hakurei_reimu','kirisame_marisa','izayoi_sakuya','remilia_scarlet','flandre_scarlet','konpaku_youmu','saigyouji_yuyuko','kochiya_sanae','cirno','alice_margatroid','patchouli_knowledge','reisen_udongein_inaba','houraisan_kaguya','yukari_yakumo','komeiji_koishi','komeiji_satori','wine_fox_maid','sazuki','pajinyi','fledge']
+LABELS=['博丽灵梦','雾雨魔理沙','十六夜咲夜','蕾米莉亚','芙兰朵露','魂魄妖梦','西行寺幽幽子','东风谷早苗','琪露诺','爱丽丝','帕秋莉','铃仙','蓬莱山辉夜','八云紫','古明地恋','古明地觉','酒狐女仆','皋月','帕金伊','Fledge']
+PARTS=['head','body','armRight','armLeft','legRight','legLeft','wingRight','wingLeft','float','tail']
 def rotate(p,center,angles):
  x,y,z=[p[i]-center[i] for i in range(3)];ax,ay,az=map(math.radians,angles)
  c,s=math.cos(ax),math.sin(ax);y,z=y*c-z*s,y*s+z*c
@@ -30,7 +30,7 @@ for name in NAMES:
   return [-q[0]/16,q[1]/16,-q[2]/16]
  def part_of(b):
   r=root(b)
-  if r in PARTS[:-1]:return r
+  if r in PARTS:return r
   if 'float' in r.lower():return 'float'
   return 'body'
  pivots.append([[-B[part]['pivot'][0]/16,B[part]['pivot'][1]/16,-B[part]['pivot'][2]/16] if part in B else [0.,0.,0.] for part in PARTS])
@@ -61,12 +61,12 @@ for name in NAMES:
      for s,t in uv:lines.append('vt %.8f %.8f'%(max(0.,min(1.,s/wtex)),max(0.,min(1.,1-t/htex))))
      lines.append('f '+' '.join(f'{i+j}/{i+j}' for j in range(1,5)));i+=4
   row.append(i>0)
-  if i==0 and PARTS.index(part)>=6:continue
+  if i==0:continue
   out=R/'models/original_skins';out.mkdir(exist_ok=True)
   (out/f'{namepart}.obj').write_text('\n'.join(lines)+'\n')
-  (out/f'{namepart}.json').write_text(json.dumps({'loader':'neoforge:obj','model':f'touhou_little_maid:models/original_skins/{namepart}.obj','flip_v':True,'shade_quads':False,'textures':{'skin':f'touhou_little_maid:entity/original_skins/{name}'}},indent=2)+'\n')
+  (out/f'{namepart}.json').write_text(json.dumps({'loader':'neoforge:obj','model':f'touhou_little_maid:models/original_skins/{namepart}.obj','flip_v':True,'shade_quads':False,'textures':{'skin':f'touhou_little_maid:entity/original_skins_hd/{name}'}},indent=2)+'\n')
  present.append(row)
-assert all(all(row[:6]) for row in present),present
+assert all(all(row[:4]) and (all(row[4:6]) or row[8]) for row in present),present
 # Rust tables are derived from authentic source bone pivots; stable index order
 # ensures earlier saves and soul-slabs keep their selected original character.
 f=R.parents[1]/'src/skin_catalog.rs'

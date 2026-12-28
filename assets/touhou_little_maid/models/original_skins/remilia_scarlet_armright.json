@@ -4,6 +4,6 @@
   "flip_v": true,
   "shade_quads": false,
   "textures": {
-    "skin": "touhou_little_maid:entity/original_skins/remilia_scarlet"
+    "skin": "touhou_little_maid:entity/original_skins_hd/remilia_scarlet"
   }
 }

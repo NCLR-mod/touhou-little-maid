@@ -1,7 +1,7 @@
 //! Touch-friendly management overlay on a real server-owned NCLR container.
 use mod_api::*;
 use mod_api::text::TextContent;
-use std::sync::Mutex;
+use std::{sync::Mutex,collections::VecDeque};
 use super::maid_inventory as inv;
 const PREFIX:&str="nclr.touhou_little_maid.";
 const TASKS:&[(&str,&str)]=&[
@@ -18,9 +18,10 @@ impl Layout{
 #[derive(Clone,Copy)] enum Action{Click(usize,bool),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage,Skin(bool),Shift(bool),SkinOpen,SkinPick(usize),SkinPage(bool)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
-static PENDING:Mutex<Option<Request>>=Mutex::new(None);
+static PENDING:Mutex<VecDeque<Request>>=Mutex::new(VecDeque::new());
+static DRAG:Mutex<Option<(MenuRef,usize)>>=Mutex::new(None);
 static VIEW:Mutex<Option<(MenuRef,Layout,usize)>>=Mutex::new(None);
-pub fn clear(){*BOARD_VIEW.lock().unwrap_or_else(|e|e.into_inner())=false;*PENDING.lock().unwrap_or_else(|e|e.into_inner())=None;*VIEW.lock().unwrap_or_else(|e|e.into_inner())=None;}
+pub fn clear(){*BOARD_VIEW.lock().unwrap_or_else(|e|e.into_inner())=false;PENDING.lock().unwrap_or_else(|e|e.into_inner()).clear();*DRAG.lock().unwrap_or_else(|e|e.into_inner())=None;*VIEW.lock().unwrap_or_else(|e|e.into_inner())=None;}
 pub fn valid(host:&dyn ClientHost,screen:&ScreenView<'_>)->Option<(MenuRef,u32)>{
  if screen.id!="inventory"{return None}
  let TextContent::Translatable{key,arguments,..}=&screen.title?.content else{return None};
@@ -348,12 +349,35 @@ fn draw_tank(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,m
  }
 }
 
-fn queue(menu:MenuRef,action:Action){*PENDING.lock().unwrap_or_else(|e|e.into_inner())=Some(Request{menu,action});}
+fn queue(menu:MenuRef,action:Action){
+ let mut q=PENDING.lock().unwrap_or_else(|e|e.into_inner());
+ // Keep the selection and destination requests in order, even when the
+ // player taps twice before the following game tick.
+ if q.len()<16{q.push_back(Request{menu,action});}
+}
+fn slot_at(l:Layout,mouse:[f32;2])->Option<usize>{
+ (0..=42).chain(48..90).find(|&i|slot_rect(i).is_some_and(|r|l.hit(mouse,r)))
+}
+pub fn release(host:&dyn ClientHost,event:&mut ScreenMouseButtonReleasedPreEvent<'_>)->Flow{
+ let from=DRAG.lock().unwrap_or_else(|e|e.into_inner()).take();
+ let Some((menu,_))=valid(host,event.screen)else{return Flow::Continue};
+ if event.button==0 && view_of(host,menu)==0{
+   if let Some((m,source))=from.filter(|(m,_)|*m==menu){
+     let v=VIEW.lock().unwrap_or_else(|e|e.into_inner());if let Some((_,l,_))=*v{
+       if let Some(dest)=slot_at(l,event.screen.mouse).filter(|i|*i!=source){queue(m,Action::Click(dest,false));}
+     }
+   }
+ }
+ Flow::Cancel
+}
 pub fn press(host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{
  let Some((menu,_))=valid(host,event.screen)else{return Flow::Continue};
  let mut v=VIEW.lock().unwrap_or_else(|e|e.into_inner());
  let Some((m,l,page))=v.as_mut()else{return Flow::Cancel};if *m!=menu{return Flow::Cancel}
  let mouse=event.screen.mouse;let view=view_of(host,menu);let device=device_kind(host,menu);
+ if event.button==0&&view==0&&menu.slot(host,inv::STATUS).flatten().and_then(|v|inv::status_data(host,&v,"selected")).unwrap_or(-1)<0&&!*BOARD_VIEW.lock().unwrap_or_else(|e|e.into_inner()){
+  *DRAG.lock().unwrap_or_else(|e|e.into_inner())=slot_at(*l,mouse).filter(|i|menu.slot(host,*i).flatten().is_some()).map(|i|(menu,i));
+ }
  let bag_has_page=menu.slot(host,inv::BACKPACK).flatten().is_some_and(|s|inv::capacity(host,&s)>36);
  press_at(menu,*l,page,mouse,event.button,view,device,bag_has_page)
 }
@@ -423,7 +447,7 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
  Flow::Cancel
 }
 pub fn tick(host:&mut dyn ClientHost){
- let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).take()else{return};
+ let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).pop_front()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
  match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::SkinOpen=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(7)}]);},Action::SkinPick(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(i as u8)}]);},Action::SkinPage(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STATUS,with:SwapWith::Hotbar(if back{0}else{1})}]);},Action::Skin(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{4}else{3})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }

@@ -51,6 +51,7 @@ pub fn render(e:&EntityRenderState,wait:bool,d:&mut dyn BlockEntityDrawContext)-
     4|5=>{let sign=if k==4{1.}else{-1.};d.rotate_about([1.,0.,0.],if wait{-80.}else{-walk*sign},pivot);},
     6|7=>{let sign=if k==6{1.}else{-1.};d.rotate_about([0.,1.,0.],(e.age*0.30).sin()*12.*sign,pivot);},
     8=>{d.translate([0.,(e.age*0.12).sin()*0.055,0.]);},
+    9=>{d.rotate_about([0.,1.,0.],(e.age*0.12).sin()*10.,pivot);},
     _=>{}
    }
    let r=d.model(model,0xffffffff);
@@ -60,6 +61,13 @@ pub fn render(e:&EntityRenderState,wait:bool,d:&mut dyn BlockEntityDrawContext)-
   Ok::<(),ModelError>(())
  })();d.pop();Some(result)
 }
-#[test]fn original_model_cycle_wraps(){assert_eq!(name(0),"酒狐");assert_eq!(name(1),"博丽灵梦");assert_eq!(name(3),"十六夜咲夜");assert_eq!(name(16),"古明地觉");assert_eq!(MAX_MODEL,16);assert_eq!(models().len(),107);assert_eq!(pages(),2);assert_eq!((0+MAX_MODEL)%(MAX_MODEL+1),16);assert_eq!((16+1)%(MAX_MODEL+1),0);}
-
-#[test]fn picker_has_every_model_once(){let found:Vec<i32>=(0..pages()).flat_map(|p|(0..PAGE_SIZE).filter_map(move|c|page_model(p,c))).collect();assert_eq!(found,(0..=MAX_MODEL).collect::<Vec<_>>());assert_eq!(page_model(1,7),Some(16));assert_eq!(page_model(1,8),None);assert_eq!(page_model(2,0),None);}
+#[test]fn original_model_cycle_wraps(){
+ assert_eq!(name(0),"酒狐");assert_eq!(name(1),"博丽灵梦");assert_eq!(name(3),"十六夜咲夜");
+ assert_eq!(name(16),"古明地觉");assert_eq!(name(17),"酒狐女仆");assert_eq!(name(18),"皋月");
+ assert_eq!(MAX_MODEL,20);assert!(models().len()>107);assert_eq!(pages(),3);
+ assert_eq!((0+MAX_MODEL)%(MAX_MODEL+1),20);assert_eq!((20+1)%(MAX_MODEL+1),0);
+}
+#[test]fn picker_has_every_model_once(){
+ let found:Vec<i32>=(0..pages()).flat_map(|p|(0..PAGE_SIZE).filter_map(move|c|page_model(p,c))).collect();
+ assert_eq!(found,(0..=MAX_MODEL).collect::<Vec<_>>());assert_eq!(page_model(2,2),Some(20));assert_eq!(page_model(2,3),None);
+}
