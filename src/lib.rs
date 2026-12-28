@@ -10,6 +10,7 @@ mod skins;
 mod log;
 mod range;
 mod maid_items;
+mod maid_schedule;
 mod maid_inventory;
 mod maid_screen;
 mod maid_work;
@@ -241,18 +242,18 @@ impl EntityRenderer for WineFoxRenderer {
     fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
         let wait=CLIENT_WAIT.lock().unwrap_or_else(|e|e.into_inner()).as_ref().is_some_and(|s|s.contains(&entity.id));
         SEEN.lock().unwrap_or_else(|e|e.into_inner()).get_or_insert_with(HashSet::new).insert(entity.id);
-        if let Some(result)=skins::render(entity,wait,draw){if result.is_ok(){DRAW_OK.fetch_add(1,Relaxed);}else{DRAW_ERR.fetch_add(1,Relaxed);}return Ok(());}
+        draw.push();let sleeping=maid_schedule::sleep_transform(entity,draw);
+        if let Some(result)=skins::render(entity,wait&&!sleeping,draw){draw.pop();if result.is_ok(){DRAW_OK.fetch_add(1,Relaxed);}else{DRAW_ERR.fetch_add(1,Relaxed);}return Ok(());}
         let Some(models) = model_handle() else {
             DRAW_ERR.fetch_add(1, Relaxed);
             // Returning Err disables this type's renderer until a resource reload.
             // Baking can finish after the first entity frame; keep the renderer alive.
-            return Ok(());
+            draw.pop();return Ok(());
         };
-        draw.push();
         let wait=CLIENT_WAIT.lock().unwrap_or_else(|e|e.into_inner()).as_ref().is_some_and(|s|s.contains(&entity.id));
         SEEN.lock().unwrap_or_else(|e|e.into_inner()).get_or_insert_with(HashSet::new).insert(entity.id);
         if entity.living.is_some_and(|s|s.walk_animation_speed>0.02) && rig::ready() {MOVES.fetch_add(1,Relaxed);}
-        let result = rig::render(entity,wait,draw).unwrap_or_else(||render_taisho(entity, draw, models));
+        let result = rig::render(entity,wait&&!sleeping,draw).unwrap_or_else(||render_taisho(entity, draw, models));
         draw.pop();
         match result {
             Ok(()) => { DRAW_OK.fetch_add(1, Relaxed); Ok(()) }
@@ -445,6 +446,7 @@ impl Hooks for MaidPort {
         skins::client_tick(host,&seen);
         if trace { log::crumb(host, &format!("T{n} rig")); }
         speech::client_tick(host,&seen);
+        maid_schedule::client_tick(host,&seen);
         if trace { log::crumb(host, &format!("T{n} speech")); }
         let mut states=HashSet::new();
         for id in seen {
@@ -608,6 +610,7 @@ impl Hooks for MaidPort {
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
+            maid_schedule::forget(event.entity);
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
@@ -700,7 +703,8 @@ impl Hooks for MaidPort {
             }
             let Some(mob)=host.mob(entity) else{continue;};
             let wait=waiting(host,entity.id());let fish=maid_inventory::work_mode(host,entity.id())==22;
-            chair::manage_maid(host,entity,wait,fish);
+            let phase=maid_schedule::current(host,event.level,entity.id());
+            chair::manage_maid(host,entity,wait,fish&&phase==maid_schedule::Phase::Work);
             let stationary=wait || maid_inventory::standing(host,entity.id());
             let hurt_hold={
                 let mut h=self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner());
@@ -708,13 +712,13 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
             let Some(owner)=owner_id(host,entity.id()) else{continue;};
-            if active.values().any(|m|m.entity==entity) { mob.stop(host); continue; }
-            if maid_items::scheduled(host,event.level,entity){continue;}
+            if active.values().any(|m|m.entity==entity) {maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            if maid_schedule::tick(host,event.level,entity){continue;}
             let work=maid_inventory::work_mode(host,entity.id());
-            let home=maid_inventory::home(host,entity);
+            let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
 
             if work==20 && maid_work::ready(host,entity,work) && entity.fire_ticks(host).is_some_and(|n|n>0) {let _=entity.extinguish_fire(host);}
@@ -850,6 +854,11 @@ impl Hooks for MaidPort {
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&(5..=6).contains(&event.button){
+            let n=maid_schedule::cycle(host,session.entity,event.button==6);
+            if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("日程：{}",maid_schedule::name(n))));}
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(3..=4).contains(&event.button){
             let chosen=skins::cycle(host,session.entity,event.button==4);
             if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("已切换模型：{}",skins::name(chosen))));}
@@ -1217,7 +1226,8 @@ fn try_tame(host: &mut dyn ServerHost, id: i32, hand: Hand, heart: Option<Partic
         if !creative && place.extract(host, transaction, &cake, 1) != 1 {
             return Err(());
         }
-        OWNER.set(host, holder, owner).map_err(|_| ())
+        OWNER.set(host, holder, owner).map_err(|_| ())?;
+        maid_schedule::SHIFT.set(host,holder,0).map_err(|_|())
     });
     if committed.is_err() {
         return false;
@@ -1282,7 +1292,8 @@ fn try_convert(host: &mut dyn ServerHost, id: i32, hand: Hand) -> bool {
         if !creative && place.extract(host, transaction, &stack, 1) != 1 {
             return Err(());
         }
-        OWNER.set(host, Holder::Entity(id), owner).map_err(|_| ())
+        OWNER.set(host, Holder::Entity(id), owner).map_err(|_| ())?;
+        maid_schedule::SHIFT.set(host,Holder::Entity(id),0).map_err(|_|())
     });
     if committed.is_err() {
         return false;

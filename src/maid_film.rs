@@ -13,6 +13,10 @@ pub fn make(host:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
     maid.insert("name".into(),Tag::String(name.as_str().into()));
     maid.insert("favor".into(),Tag::Int(maid_inventory::favor(host,id)));
     maid.insert("work".into(),Tag::Int(maid_inventory::work_mode(host,id) as i32));
+    maid.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(host,id)));
+    if let Some(d)=super::maid_items::SCHEDULE.get_existing(host,Holder::Entity(id)).ok().flatten(){maid.insert("schedule".into(),Tag::Compound(d));}
+    if let Some(d)=maid_inventory::HOME.get_existing(host,Holder::Entity(id)).ok().flatten(){maid.insert("home".into(),Tag::Compound(d));}
+    maid.insert("pickup".into(),Tag::Int(maid_inventory::pickup(host,id) as i32));
     let model=super::skins::chosen(host,id);maid.insert("model".into(),Tag::Int(model));maid.insert("skin".into(),Tag::String(super::skins::name(model).into()));
     maid.insert("uuid".into(),Tag::String(id.to_string().as_str().into()));
     maid.insert("owner".into(),Tag::String(format!("{:032x}",super::owner_id(host,id)?).as_str().into()));
@@ -72,6 +76,10 @@ pub fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,d:&Compound)->Resul
  let holder=Holder::Entity(e.id());
  super::OWNER.set(h,holder,format!("{:032x}",p.uuid())).map_err(|_|())?;
  super::skins::MODEL.set(h,holder,super::maid_items::int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
+ super::maid_schedule::SHIFT.set(h,holder,super::maid_items::int_tag(d,"shift").unwrap_or(2).clamp(0,2)).map_err(|_|())?;
+ if let Some(Tag::Compound(s))=d.get(&"schedule".into()){super::maid_items::SCHEDULE.set(h,holder,s.clone()).map_err(|_|())?;}
+ if let Some(Tag::Compound(s))=d.get(&"home".into()){maid_inventory::HOME.set(h,holder,s.clone()).map_err(|_|())?;}
+ maid_inventory::PICKUP.set(h,holder,super::maid_items::int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
  let favor=super::maid_items::int_tag(d,"favor").unwrap_or(0).clamp(0,384);
  maid_inventory::FAVOR.set(h,holder,favor).map_err(|_|())?;maid_inventory::update_favor_attributes(h,e,favor);
  if let Some(l)=h.living(e){if let Some(max)=l.max_health(h){let _=l.set_health(h,max);}}

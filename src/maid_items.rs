@@ -63,6 +63,7 @@ fn capture_data(h:&mut dyn ServerHost,e:EntityRef,owner:u128)->Option<Compound>{
  if let Some(home)=inv::HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten(){d.insert("home".into(),Tag::Compound(home));}
  d.insert("pickup".into(),Tag::Int(inv::pickup(h,e.id()) as i32));
  d.insert("model".into(),Tag::Int(super::skins::chosen(h,e.id())));
+ d.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(h,e.id())));
  if let Some(n)=e.name(h){d.insert("name".into(),Tag::String(n.as_str().into()));}
  for (i,slot) in inv::EQ.iter().enumerate(){if let Some(s)=l.equipment(h,*slot){d.insert(format!("eq{i}").as_str().into(),Tag::Compound(s.to_nbt(h)?));}}
  Some(d)
@@ -94,6 +95,7 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   if let Some(s)=compound(d,"home"){inv::HOME.set(h,holder,s).map_err(|_|())?;}
   inv::PICKUP.set(h,holder,int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
   super::skins::MODEL.set(h,holder,int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
+  super::maid_schedule::SHIFT.set(h,holder,int_tag(d,"shift").unwrap_or_else(||if compound(d,"schedule").is_some_and(|s|!s.is_empty()){0}else{2}).clamp(0,2)).map_err(|_|())?;
   if int_tag(d,"invulnerable")==Some(1) && !e.set_invulnerable(h,true){return Err(())}
   if let Some(n)=str_tag(d,"name"){e.set_custom_name(h,Some(Text::literal(n))).map_err(|_|())?;}
  }
@@ -249,35 +251,6 @@ impl ItemActions {
  }
 }
 fn point(d:&Compound,n:i32)->Option<[i32;3]>{Some([int_tag(d,&format!("p{n}_0"))?,int_tag(d,&format!("p{n}_1"))?,int_tag(d,&format!("p{n}_2"))?])}
-/// Travel to the recorded daily locations. Return true when this step owns navigation.
-pub fn scheduled(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef)->bool{
- let Some(d)=SCHEDULE.get_existing(h,Holder::Entity(e.id())).ok().flatten()else{return false};
- if current_dim(h,level)!=str_tag(&d,"dimension"){return false}
- let t=level.day_time(h).unwrap_or(0).rem_euclid(24000);
- let phase=if t<1000||t>=12000&&t<14000{1}else if t>=14000&&t<23000{2}else{0};
- let Some(pos)=point(&d,phase).or_else(||point(&d,0))else{return false};
- let target=[pos[0] as f64+0.5,pos[1] as f64+1.,pos[2] as f64+0.5];
- let Some(at)=e.position(h)else{return false};
- let Some(m)=h.mob(e)else{return false};
- if (0..3).map(|i|(at[i]-target[i]).powi(2)).sum::<f64>()>4. {m.move_to(h,target,0.5);return true}
- if phase!=0{
-  m.stop(h);
-  // 日程睡觉：床边睡下即结算好感（原版 SLEEP +2，冷却 24000）。
-  if phase==1 && level.game_time(h).unwrap_or(0)%200==0 && bed_near(h,level,pos) {
-   super::maid_inventory::favor_apply(h,e,"sleep",2,24000);
-  }
-  return true
- }
- false
-}
-/// 睡觉点周围是否有床（原版用女仆床，这里接受任意床方块）。
-fn bed_near(h:&dyn Host,level:LevelRef,pos:[i32;3])->bool {
- for dy in -1..=1 {for dx in -2..=2 {for dz in -2..=2 {
-  let p=[pos[0]+dx,pos[1]+dy,pos[2]+dz];
-  if level.block(h,p).is_some_and(|b|b.id(h).ends_with("_bed")){return true}
- }}}
- false
-}
 
 
 #[derive(Clone)]
