@@ -18,7 +18,7 @@ pub fn sub(host:&dyn Host,stack:&ItemStack)->Compound{
   Some(Tag::Compound(d))=>compound(&d,KEY).unwrap_or_default(),_=>Compound::new()
  }
 }
-fn tagged(host:&dyn Host,mut stack:ItemStack,data:Compound)->Option<ItemStack>{
+pub(crate) fn tagged(host:&dyn Host,mut stack:ItemStack,data:Compound)->Option<ItemStack>{
  let mut patch=stack.components().map(|p|p.as_nbt().clone()).unwrap_or_default();
  let mut custom=match ItemResource::of(&stack).value(host,&ComponentId::new("minecraft:custom_data")?){Some(Tag::Compound(d))=>d,_=>Compound::new()};
  custom.insert(KEY.into(),Tag::Compound(data));
@@ -26,7 +26,7 @@ fn tagged(host:&dyn Host,mut stack:ItemStack,data:Compound)->Option<ItemStack>{
  stack.set_components(patch).ok()?;
  Some(stack)
 }
-fn new_stack(h:&dyn Host,name:&str)->Option<ItemStack>{Some(ItemStack::of(h.item_key(&Identifier::parse_namespaced(&format!("{NS}{name}"))?)?))}
+pub(crate) fn new_stack(h:&dyn Host,name:&str)->Option<ItemStack>{Some(ItemStack::of(h.item_key(&Identifier::parse_namespaced(&format!("{NS}{name}"))?)?))}
 pub fn identity(h:&mut dyn ServerHost,e:EntityRef)->Option<String>{
  let holder=Holder::Entity(e.id());
  if let Some(v)=IDENTITY.get_existing(h,holder).ok().flatten().filter(|s|!s.is_empty()){return Some(v)}
@@ -85,7 +85,7 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   }}
   WAIT.set(h,holder,int_tag(d,"wait")==Some(1)).map_err(|_|())?;
   inv::STAND.set(h,holder,int_tag(d,"stand")==Some(1)).map_err(|_|())?;
-  inv::WORK.set(h,holder,int_tag(d,"work").unwrap_or(0).clamp(0,23)).map_err(|_|())?;
+  inv::WORK.set(h,holder,int_tag(d,"work").unwrap_or(0).clamp(0,25)).map_err(|_|())?;
   inv::ATTACK.set(h,holder,int_tag(d,"attack")==Some(1)).map_err(|_|())?;
   if let Some(s)=compound(d,"schedule"){SCHEDULE.set(h,holder,s).map_err(|_|())?;}
   if int_tag(d,"invulnerable")==Some(1) && !e.set_invulnerable(h,true){return Err(())}
@@ -220,7 +220,7 @@ impl ItemActions {
   if !matches!(n,"smart_slab_init"|"smart_slab_empty"|"photo"){return None}
   let d=sub(h,stack);let stored=n!="smart_slab_init";
   if stored && d.is_empty(){return Some(InteractionResult::Consume)}
-  if stored && str_tag(&d,"owner").as_deref()!=Some(&format!("{:032x}",p.uuid())){msg(h,p,"not_owner");return Some(InteractionResult::Consume)}
+  if (stored||!d.is_empty()) && str_tag(&d,"owner").as_deref()!=Some(&format!("{:032x}",p.uuid())){msg(h,p,"not_owner");return Some(InteractionResult::Consume)}
   if face!=[0,1,0] || !(1..=2).all(|dy|level.block(h,[pos[0],pos[1]+dy,pos[2]]).is_some_and(|b|b.id(h)=="minecraft:air")){
    msg(h,p,"portable_space");return Some(InteractionResult::Consume)
   }
@@ -282,6 +282,7 @@ impl ItemPart for ItemActions{
  fn use_item(&self,side:HostSide<'_>,event:&mut UseItemEvent<'_>)->Option<InteractionResult>{
   let HostSide::Server(h)=side else{return Some(InteractionResult::Consume)};
   let p=h.player(event.player)?;if p.is_spectator(h)!=Some(false){return None}
+  if event.stack.item().id(h)=="touhou_little_maid:power_point"{super::altar::use_power(h,p,event.hand,event.stack);return Some(InteractionResult::SuccessServer)}
   if recall(self,h,p,event.stack){return Some(InteractionResult::SuccessServer)}
   if event.stack.item().id(h)=="touhou_little_maid:wireless_io"{
    if event.hand!=Hand::Main{return None}

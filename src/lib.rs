@@ -1,4 +1,6 @@
 mod give;
+mod altar;
+mod fairy;
 mod log;
 mod range;
 mod maid_items;
@@ -447,6 +449,7 @@ impl Hooks for MaidPort {
         }
     }
     fn living_death(&self,host:&mut dyn ServerHost,event:&mut LivingDeathEvent<'_>)->Flow{
+        if event.kind==fairy::FAIRY{fairy::drop_power(host,event.entity);}
         if event.kind==MAID {
             if let Some(e)=host.entity(event.entity) {
                 if !matches!(event.source.damage_type,"minecraft:out_of_world"|"minecraft:generic_kill") &&
@@ -457,8 +460,8 @@ impl Hooks for MaidPort {
                         }
                     }
                 }
-                maid_film::drop_on_death(host,e);
                 maid_inventory::favor_on_death(host,e);
+                maid_film::drop_on_death(host,e);
                 speech::death(host,e);
             }
         }
@@ -470,7 +473,7 @@ impl Hooks for MaidPort {
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
-        for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film"] {
+        for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point"] {
             let key=registrar.item_key(&format!("touhou_little_maid:{name}"));
             registrar.item_part(key,maid_items::ItemActions{maids:self.maids.clone()});
         }
@@ -478,15 +481,19 @@ impl Hooks for MaidPort {
 
     fn player_logged_in(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedInEvent<'_>){
         let holder=Holder::Player(event.player);
-        if !matches!(GUIDE_RECEIVED.get_existing(host,holder),Ok(None)|Ok(Some(false))){return}
-        let Some(player)=host.player(event.player)else{return};
-        if player.is_fake(host)!=Some(false)||player.is_spectator(host)!=Some(false){return}
-        let Some(book)=host.item_from_snbt(GUIDE_SNBT)else{return};
-        // Give and record together. Full inventories use vanilla /give overflow.
-        let _=host.transaction(|h,tx|{
-            give::give(h,tx,event.player,&book)?;
-            GUIDE_RECEIVED.set(h,holder,true).map_err(|_|())
-        });
+        let Some(player)=host.player(event.player)else{return};if player.is_fake(host)!=Some(false)||player.is_spectator(host)!=Some(false){return}
+        if matches!(GUIDE_RECEIVED.get_existing(host,holder),Ok(None)|Ok(Some(false))){
+         if let Some(book)=host.item_from_snbt(GUIDE_SNBT){let _=host.transaction(|h,tx|{give::give(h,tx,event.player,&book)?;GUIDE_RECEIVED.set(h,holder,true).map_err(|_|())});}
+        }
+        if matches!(fairy::INITIAL.get_existing(host,holder),Ok(None)|Ok(Some(false))){
+         if let Some(slab)=maid_items::new_stack(host,"smart_slab_init").and_then(|s|maid_items::tagged(host,s,[("owner".into(),Tag::String(format!("{:032x}",event.player).as_str().into()))].into())){
+          let _=host.transaction(|h,tx|{give::give(h,tx,event.player,&slab)?;fairy::INITIAL.set(h,holder,true).map_err(|_|())});
+         }
+        }
+    }
+
+    fn right_click_block(&self,side:HostSide<'_>,event:&mut RightClickBlockEvent<'_>)->Flow{
+      let HostSide::Server(h)=side else{return Flow::Continue};altar::click(h,event).unwrap_or(Flow::Continue)
     }
 
     fn entity_join_level(
@@ -494,6 +501,7 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
+        if event.kind==fairy::FAIRY {if let Ok(id)=u32::try_from(event.entity){if let Some(e)=host.entity(id){fairy::join(host,e);}}return Flow::Continue;}
         let maid = maid_here(host, event.kind, event.entity.into());
         if JOIN_LOG.fetch_add(1, Relaxed) < 30 {
             let subs = <Self as Hooks>::subscribed(self);
@@ -561,6 +569,7 @@ impl Hooks for MaidPort {
         let HostSide::Server(host)=side else{return;};
         if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
         let Some(dim)=event.level.dimension().id(host) else{return;};
+        fairy::tick(host,event.level);
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
         for (uuid,session) in &active {
@@ -914,9 +923,7 @@ impl Hooks for MaidPort {
             // 客户端没法写控制台：顺手把它记的皮肤状态打出来，玩家右键一下女仆就能拿到。
             if let Some(line)=log::take_diag(){log::slog(*h,&line);}
             log::slog(*h,&log::stats());
-            if let Some(p)=h.players().acting_player(){
-                let _=p.action_bar(*h, Text::literal(format!("kind={} real={} maid={} ei={}", event.kind, typ, maid, SUBS_EI.load(Relaxed))));
-            }
+            
         }
         if !maid{
             let HostSide::Server(host)=side else{return None};

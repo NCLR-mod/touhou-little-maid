@@ -1,6 +1,6 @@
 [package]
 name = "tlm_nclr"
-version = "0.1.47"
+version = "0.1.96"
 edition = "2024"
 publish = false
 
@@ -8,6 +8,5 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 
-[workspace]

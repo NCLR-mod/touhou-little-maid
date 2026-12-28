@@ -1,0 +1,18 @@
+# Original mechanics restoration / NCLR 26.3
+Reference: official TartaricAcid/TouhouLittleMaid 1.20 branch, game mechanism only.
+Files compared: MultiBlockAltar.java and altar_south.nbt, spawn_box/reborn_maid altar recipe JSON,
+EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
+- Original altar geometry: 20 red wool/concrete, 18 logs, 6 posts; actual four rotations.
+  Right-click torii center with Hakurei gohei, place one component on each pillar, empty hand removes.
+  Escrow persists per player. Sneak-use gohei to refund, including after damage.
+  Actual native 1.20.1 recipe: diamond or film, lapis, gold ingot, redstone, iron ingot, coal; 0.50 P.
+  Unlike original, NCLR keeps source blocks rather than replaces them with TileEntityAltar; initial summon
+  directly spawns untamed maid instead of gift box. Pillar contents are status feedback, no floating item render yet.
+- Fairy: overworld night, bounded range, flying native vex placeholder, targeted real thrown danmaku,
+  nominal 0.16 P per kill (2 items, 0.08 each). P items right-click to credit, cap 5.00.
+  Fairy original model/animation, natural spawning integration and power orb auto-pickup remain gaps.
+- First-login bound initial soul slab once; preserve existing portable-slab state, work modes 24/25.
+- Film stores ownership, work and affection after death penalty; altar revive restores these values
+  with full health, does not duplicate equipment. Original grave, owner-controlled bag recovery, shrine,
+  full altar recipe library, home and pickup toggles, skin selector and chair/cushion remain gaps.
+- Original work modes not locked by affection. Remove artificial gating; keep existing additional cook/brew.

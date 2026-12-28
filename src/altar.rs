@@ -1,0 +1,119 @@
+//! Native implementation of the original six-pillar altar pattern, using
+//! persistent player escrow rather than replacing the world's 38 blocks.
+use mod_api::*;
+use super::{maid_film,maid_items,MAID};
+const WOOL:[[i32;3];20]=[[2,0,0],[5,0,0],[2,1,0],[5,1,0],[2,2,0],[5,2,0],[1,3,0],[2,3,0],[3,3,0],[4,3,0],[5,3,0],[6,3,0],[2,4,0],[5,4,0],[1,5,0],[2,5,0],[3,5,0],[4,5,0],[5,5,0],[6,5,0]];
+const POSTS:[[i32;2];6]=[[0,2],[7,2],[0,5],[7,5],[2,7],[5,7]];
+const COMMON:[&str;5]=["minecraft:lapis_lazuli","minecraft:gold_ingot","minecraft:redstone","minecraft:iron_ingot","minecraft:coal"];
+pub static POWER:AttachmentType<i32>=AttachmentType{namespace:"touhou_little_maid",name:"power_points_hundredths",default:||0,codec:Some(AttachmentCodec{encode:|n|Ok([("power".into(),Tag::Int(*n))].into()),decode:|d| match d.get(&"power".into()){Some(Tag::Int(n))=>Ok((*n).clamp(0,500)),_=>Err(AttachmentError::Decode)}}),copy_on_death:true,sync:true};
+static ALTAR:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"altar_escrow",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:true,sync:false};
+pub fn points(h:&dyn Host,u:u128)->i32{POWER.get_existing(h,Holder::Player(u)).ok().flatten().unwrap_or(0).clamp(0,500)}
+fn msg(h:&mut dyn ServerHost,p:PlayerRef,s:impl Into<String>){let _=p.action_bar(h,Text::literal(s.into()));}
+fn at(core:[i32;3],r:i32,x:i32,y:i32,z:i32)->[i32;3]{let (x,z)=(x-4,z);let (dx,dz)=match r.rem_euclid(4){0=>(x,z),1=>(-z,x),2=>(-x,-z),_=>(z,-x)};[core[0]+dx,core[1]+y-3,core[2]+dz]}
+fn is_log(k:&str)->bool{k.ends_with("_log")||k.ends_with("_wood")||k.ends_with("_stem")||k.ends_with("_hyphae")}
+fn pattern(h:&dyn Host,l:LevelRef,core:[i32;3],r:i32)->bool{
+ WOOL.iter().all(|[x,y,z]|l.block(h,at(core,r,*x,*y,*z)).is_some_and(|b|matches!(b.id(h).as_str(),"minecraft:red_wool"|"minecraft:red_concrete"|"biomesoplenty:redwood_planks"))) &&
+ POSTS.iter().all(|[x,z]|(0..3).all(|y|l.block(h,at(core,r,*x,y,*z)).is_some_and(|b|is_log(&b.id(h)))))
+}
+fn slot_key(n:usize)->String{format!("slot{n}")}
+fn slot(h:&dyn Host,d:&Compound,i:usize)->Option<ItemStack>{
+ match d.get(&slot_key(i).as_str().into()){Some(Tag::Compound(v))=>ItemStack::from_nbt(h,v),_=>None}
+}
+fn core(d:&Compound)->Option<([i32;3],i32,String)>{
+ Some(([maid_items::int_tag(d,"x")?,maid_items::int_tag(d,"y")?,maid_items::int_tag(d,"z")?],maid_items::int_tag(d,"rotation")?,maid_items::str_tag(d,"dimension")?))
+}
+fn base(core:[i32;3],r:i32,dim:&str)->Compound{
+ [("x".into(),Tag::Int(core[0])),("y".into(),Tag::Int(core[1])),("z".into(),Tag::Int(core[2])),("rotation".into(),Tag::Int(r)),("dimension".into(),Tag::String(dim.into()))].into()
+}
+fn filled(h:&dyn Host,d:&Compound)->usize{(0..6).filter(|i|slot(h,d,*i).is_some()).count()}
+fn paid(h:&mut dyn ServerHost,p:PlayerRef,d:&Compound)->bool{
+ h.transaction(|h,tx|{
+  for n in 0..6{if let Some(s)=slot(h,d,n){super::give::give(h,tx,p.uuid(),&s)?;}}
+  ALTAR.set(h,Holder::Player(p.uuid()),Compound::new()).map_err(|_|())
+ }).is_ok()
+}
+fn recipe(ids:&[String])->Option<bool>{
+ if ids.len()!=6||!COMMON.iter().all(|s|ids.iter().filter(|v|v.as_str()==*s).count()==1){return None}
+ if ids.iter().any(|s|s=="minecraft:diamond"){Some(false)}
+ else if ids.iter().any(|s|s=="touhou_little_maid:film"){Some(true)}else{None}
+}
+fn craft(h:&mut dyn ServerHost,l:LevelRef,p:PlayerRef,d:&Compound,core_pos:[i32;3],r:i32)->bool{
+ let all:Vec<_>=(0..6).filter_map(|i|slot(h,d,i)).collect();
+ let ids:Vec<_>=all.iter().map(|s|s.item().id(h)).collect();
+ let Some(revive)=recipe(&ids)else{if all.len()==6{msg(h,p,"祭坛材料不匹配：钻石（或胶片）、青金石、金锭、红石、铁锭、煤炭各一。");}return false};
+ let before=points(h,p.uuid());
+ if before<50{msg(h,p,format!("P 点不足：{:.2}/0.50；材料仍保留。",before as f32/100.));return false}
+ let spawn=at(core_pos,r,4,0,4);
+ if !(0..2).all(|y|l.block(h,[spawn[0],spawn[1]+y,spawn[2]]).is_some_and(|b|b.id(h)=="minecraft:air")){msg(h,p,"祭坛中央需要两格空气。");return false}
+ let film=if revive{
+  let Some(s)=all.iter().find(|s|s.item().id(h)==maid_film::KEY)else{return false};
+  let Some(f)=maid_film::data(h,s)else{msg(h,p,"胶片没有女仆资料。");return false};
+  if maid_items::str_tag(&f,"owner").as_deref()!=Some(&format!("{:032x}",p.uuid())){msg(h,p,"这张胶片不属于你，无法复活。");return false}
+  Some(f)
+ }else{None};
+ let Some(dim)=l.dimension().id(h)else{return false};
+ let cleared=base(core_pos,r,&dim);
+ let mut spawned=None;
+ let result=h.transaction(|h,_|{
+  POWER.set(h,Holder::Player(p.uuid()),before-50).map_err(|_|())?;
+  ALTAR.set(h,Holder::Player(p.uuid()),cleared.clone()).map_err(|_|())?;
+  let e=l.spawn_mob(h,MAID,[spawn[0] as f64+0.5,spawn[1] as f64,spawn[2] as f64+0.5],SpawnReason::MobSummoned).ok_or(())?;
+  spawned=Some(e);
+  if let Some(f)=film.as_ref(){maid_film::restore(h,e,p,f)?;}
+  Ok::<(),()>(())
+ });
+ if result.is_err(){if let Some(e)=spawned{let _=e.discard(h);}msg(h,p,"祭坛召唤失败，材料和 P 点保留。");return false}
+ let _=p.entity().play_sound(h,"minecraft:block.enchantment_table.use",0.8,1.2);
+ msg(h,p,if revive{"女仆复活成功。"}else{"祭坛召唤成功：使用蛋糕驯服新女仆。"});
+ true
+}
+pub fn click(h:&mut dyn ServerHost,event:&mut RightClickBlockEvent<'_>)->Option<Flow>{
+ if event.click.hand!=Hand::Main{return None}
+ let p=h.player(event.click.player)?;if p.is_fake(h)!=Some(false)||p.is_spectator(h)!=Some(false){return None}
+ let l=p.level(h)?;let dim=l.dimension().id(h)?;let pos=event.click.pos;
+ let holder=Holder::Player(p.uuid());let mut d=ALTAR.get_existing(h,holder).ok()?.unwrap_or_default();
+ let item=event.click.stack.map(|s|s.item().id(h));
+ let gohei=item.as_deref()==Some("touhou_little_maid:hakurei_gohei");
+ if gohei{
+  if p.entity().is_shift_key_down(h)==Some(true)&&!d.is_empty(){
+   *event.cancellation_result=InteractionResult::SuccessServer;
+   let refunded=paid(h,p,&d);msg(h,p,if refunded{"祭坛材料已退还。"}else{"背包空间不足，材料仍保留。"});return Some(Flow::Cancel)
+  }
+  let Some(r)=(0..4).find(|r|pattern(h,l,pos,*r))else{return None};
+  *event.cancellation_result=InteractionResult::SuccessServer;
+  if core(&d)!=Some((pos,r,dim.clone()))&&filled(h,&d)>0{msg(h,p,"请先潜行使用御币退回上一座祭坛的材料。");return Some(Flow::Cancel)}
+  if core(&d)!=Some((pos,r,dim.clone())){d=base(pos,r,&dim);if ALTAR.set(h,holder,d.clone()).is_err(){return Some(Flow::Cancel)}}
+  if !craft(h,l,p,&d,pos,r){let n=filled(h,&d);let power=points(h,p.uuid());msg(h,p,format!("祭坛已开启 · 材料 {n}/6 · P {:.2}。右键六根御柱顶端放置材料，空手取回。",power as f32/100.));}
+  return Some(Flow::Cancel)
+ }
+ let (c,r,old_dim)=core(&d)?;if dim!=old_dim{return None}
+ let i=POSTS.iter().position(|[x,z]|at(c,r,*x,2,*z)==pos)?;
+ *event.cancellation_result=InteractionResult::SuccessServer;
+ if !pattern(h,l,c,r){msg(h,p,"祭坛已损坏：潜行右键御币取回材料。");return Some(Flow::Cancel)}
+ if let Some(old)=slot(h,&d,i){
+  if item.is_none(){
+   let ok=h.transaction(|h,tx|{super::give::give(h,tx,p.uuid(),&old)?;d.remove(&slot_key(i).as_str().into());ALTAR.set(h,holder,d.clone()).map_err(|_|())}).is_ok();
+   if !ok{msg(h,p,"背包空间不足。");}
+  }else{msg(h,p,"该御柱已有材料，空手右键可取回。");}
+ }else if let Some(s)=event.click.stack{
+  let mut one=s.clone();one.set_count(1).ok()?;
+  let nbt=one.to_nbt(h)?;
+  let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:p.uuid(),hand:Hand::Main}));
+  if h.transaction(|h,tx|{if place.extract(h,tx,&ItemResource::of(s),1)!=1{return Err(())}d.insert(slot_key(i).as_str().into(),Tag::Compound(nbt));ALTAR.set(h,holder,d.clone()).map_err(|_|())}).is_ok(){
+   let _=p.entity().play_sound(h,"minecraft:entity.item.pickup",0.5,1.2);
+   if filled(h,&d)==6{craft(h,l,p,&d,c,r);}else{let n=filled(h,&d);msg(h,p,format!("祭坛材料 {n}/6。"));}
+  }
+ }
+ Some(Flow::Cancel)
+}
+pub fn use_power(h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack)->bool{
+ let old=points(h,p.uuid());if old>=500{msg(h,p,"P 点已达上限 5.00。");return true}
+ let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:p.uuid(),hand}));
+ let gain=8.min(500-old);
+ let ok=h.transaction(|h,tx|{if place.extract(h,tx,&ItemResource::of(stack),1)!=1{return Err(())}POWER.set(h,Holder::Player(p.uuid()),old+gain).map_err(|_|())}).is_ok();
+ if ok{let _=p.entity().play_sound(h,"minecraft:entity.experience_orb.pickup",0.5,1.2);msg(h,p,format!("P 点：{:.2}/5.00",(old+gain) as f32/100.));}true
+}
+#[test]fn recipes_and_rotation(){
+ let mut names=COMMON.iter().map(|s|s.to_string()).collect::<Vec<_>>();names.push("minecraft:diamond".into());assert_eq!(recipe(&names),Some(false));names[5]="touhou_little_maid:film".into();assert_eq!(recipe(&names),Some(true));names[4]="minecraft:dirt".into();assert_eq!(recipe(&names),None);
+ let c=[10,30,10];assert_eq!(at(c,0,4,3,0),c);assert_eq!(at(c,1,0,2,2),[8,29,6]);assert_eq!(WOOL.len()+POSTS.len()*3,38);
+}

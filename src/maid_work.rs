@@ -6,18 +6,7 @@ pub const MODES:[usize;18]=[8,9,10,12,13,14,15,18,20,11,16,17,19,21,22,23,24,25]
 pub fn supported(mode:usize)->bool { MODES.contains(&mode) }
 pub fn block_mode(mode:usize)->bool { matches!(mode,8|9|10|12|13|14|15|18|20|22) }
 /// 解锁某工作模式所需的好感度等级（0~3，按 64/192/384 点划分）。
-pub fn required_level(mode:usize)->usize {
- match mode {
-  // 0 级：基础生产与取物
-  3|8|12|14|15|16|24 => 0,
-  // 1 级：需要专门工具的活计
-  4|11|17|18|22|25 => 1,
-  // 2 级：战斗进阶与牧场经营
-  5|6|7|9|10|13|19|23 => 2,
-  // 3 级：灭火与陪玩
-  _ => 3,
- }
-}
+pub fn required_level(_mode:usize)->usize { 0 }
 
 #[derive(Clone,Copy)]
 pub struct Crop { pub replant:Option<&'static str> }

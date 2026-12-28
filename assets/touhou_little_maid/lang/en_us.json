@@ -219,7 +219,7 @@
   "advancements.touhou_little_maid.maid_base.use_wireless_io.title": "Mind the Gap",
   "entity.touhou_little_maid.chair": "Chair",
   "entity.touhou_little_maid.maid": "Wine Fox",
-  "entity.touhou_little_maid.fairy": "Maid Fairy",
+  "entity.touhou_little_maid.fairy": "Fairy Maid",
   "entity.touhou_little_maid.danmaku": "Danmaku",
   "entity.touhou_little_maid.box": "Cake Box",
   "entity.touhou_little_maid.power_point": "Power Point",
@@ -1258,5 +1258,8 @@
   "task.touhou_little_maid.cook": "Cooking",
   "task.touhou_little_maid.cook.desc": "The maid bakes raw food in her furnace backpack, and crafts bread, cookies and cakes when there is nothing to bake",
   "task.touhou_little_maid.brew": "Brewing",
-  "task.touhou_little_maid.brew.desc": "The maid brews potions from bottles and ingredients in her backpack, filling a bottle from nearby water first if needed"
+  "task.touhou_little_maid.brew.desc": "The maid brews potions from bottles and ingredients in her backpack, filling a bottle from nearby water first if needed",
+  "item.touhou_little_maid.fairy_spawn_egg": "Fairy Maid Spawn Egg",
+  "item.touhou_little_maid.power_point": "Power Point",
+  "item.touhou_little_maid.fairy_danmaku": "Danmaku"
 }

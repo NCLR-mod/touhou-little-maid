@@ -14,6 +14,8 @@ pub fn make(host:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
     maid.insert("favor".into(),Tag::Int(maid_inventory::favor(host,id)));
     maid.insert("work".into(),Tag::Int(maid_inventory::work_mode(host,id) as i32));
     maid.insert("uuid".into(),Tag::String(id.to_string().as_str().into()));
+    maid.insert("owner".into(),Tag::String(format!("{:032x}",super::owner_id(host,id)?).as_str().into()));
+    if let Some(identity)=super::maid_items::identity(host,e){maid.insert("identity".into(),Tag::String(identity.as_str().into()));}
     if let Some(at)=e.position(host){
         for (i,v) in at.iter().enumerate(){maid.insert(format!("pos{i}").as_str().into(),Tag::Int(v.floor() as i32));}
     }
@@ -63,4 +65,17 @@ pub fn tooltip(host:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
         lines.push((tr("film_favor",vec![text(&f)]),0xff9c9c9c));
     }
     lines.push((tr("film_revive_tip",vec![]),0xff808080));
+}
+
+pub fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,d:&Compound)->Result<(),()> {
+ let holder=Holder::Entity(e.id());
+ super::OWNER.set(h,holder,format!("{:032x}",p.uuid())).map_err(|_|())?;
+ let favor=super::maid_items::int_tag(d,"favor").unwrap_or(0).clamp(0,384);
+ maid_inventory::FAVOR.set(h,holder,favor).map_err(|_|())?;maid_inventory::update_favor_attributes(h,e,favor);
+ if let Some(l)=h.living(e){if let Some(max)=l.max_health(h){let _=l.set_health(h,max);}}
+ let work=super::maid_items::int_tag(d,"work").unwrap_or(0).clamp(0,25);
+ maid_inventory::WORK.set(h,holder,work).map_err(|_|())?;
+ maid_inventory::ATTACK.set(h,holder,(3..=7).contains(&work)).map_err(|_|())?;
+ if let Some(n)=super::maid_items::str_tag(d,"name"){e.set_custom_name(h,Some(Text::literal(n))).map_err(|_|())?;}
+ Ok(())
 }

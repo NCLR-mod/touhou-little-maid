@@ -1,12 +1,8 @@
-﻿id = "touhou_little_maid"
+id = "touhou_little_maid"
 name = "Touhou Little Maid - NCLR"
-version = "0.1.95"
+version = "0.1.96"
 description = "Touhou Little Maid 1.5.4 port: maid spawn egg, cake taming, and official WineFoxModel high-detail Taisho Blockbench asset (CC BY-NC-SA 4.0), hierarchical original animation tracks and restored mob AI."
 authors = ["TartaricAcid and Touhou Little Maid contributors", "WineFoxModel: 完美冻结, 星屑海螺, 哥斯拉, 白帆小喵, 蓝玫瑰, 墨染逝羽, 浅陌菌, 祸御神, 羊毛, dqsk_zze"]
 api = "0.2"
 side = "both"
 capabilities = ["registries"]
-
-[wasm]
-sha512 = "db203b182e37cd1d67af14edab45aa708f142f71eba52672ea6eb63afbf72706fe3a05101d864c38649867b0a6948e558e36231502eacb2b4a544534b38a295f"
-toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

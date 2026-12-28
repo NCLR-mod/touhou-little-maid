@@ -219,7 +219,7 @@
   "advancements.touhou_little_maid.maid_base.use_wireless_io.title": "小心地铁隙间",
   "entity.touhou_little_maid.chair": "椅子",
   "entity.touhou_little_maid.maid": "酒狐",
-  "entity.touhou_little_maid.fairy": "女仆妖精",
+  "entity.touhou_little_maid.fairy": "妖精女仆",
   "entity.touhou_little_maid.danmaku": "弹幕",
   "entity.touhou_little_maid.box": "蛋糕盒",
   "entity.touhou_little_maid.power_point": "P点",
@@ -1258,5 +1258,8 @@
   "task.touhou_little_maid.cook": "烹饪",
   "task.touhou_little_maid.cook.desc": "女仆会把手边的生食放进熔炉背包烤熟，没有可烤的东西时按配方做面包、曲奇、蛋糕等食物",
   "task.touhou_little_maid.brew": "酿造",
-  "task.touhou_little_maid.brew.desc": "女仆会用背包里的药水和材料熬药水；有玻璃瓶且身边有水时会先装水，再用地狱疣、糖、蜘蛛眼等配料酿出效果药水"
+  "task.touhou_little_maid.brew.desc": "女仆会用背包里的药水和材料熬药水；有玻璃瓶且身边有水时会先装水，再用地狱疣、糖、蜘蛛眼等配料酿出效果药水",
+  "item.touhou_little_maid.fairy_spawn_egg": "妖精女仆刷怪蛋",
+  "item.touhou_little_maid.power_point": "P 点",
+  "item.touhou_little_maid.fairy_danmaku": "弹幕"
 }

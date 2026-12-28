@@ -40,6 +40,8 @@
     "touhou_little_maid:photo",
     "touhou_little_maid:film",
     "touhou_little_maid:entity_id_copy",
-    "touhou_little_maid:owner_conversion_tool"
+    "touhou_little_maid:owner_conversion_tool",
+    "touhou_little_maid:fairy_spawn_egg",
+    "touhou_little_maid:power_point"
   ]
 }
