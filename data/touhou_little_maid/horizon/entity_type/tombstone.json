@@ -1,0 +1,15 @@
+{
+  "template": "minecraft:shulker",
+  "width": 1.0,
+  "height": 1.4,
+  "shadow_radius": 0.3,
+  "attributes": {
+    "minecraft:max_health": 20
+  },
+  "sounds": {
+    "ambient": "none",
+    "hurt": "none",
+    "death": "none",
+    "step": "none"
+  }
+}

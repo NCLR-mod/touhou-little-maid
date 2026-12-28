@@ -68,7 +68,7 @@ fn set_progress(host:&mut dyn ServerHost,id:u32,v:i32){
 }
 
 fn cap_of(host:&dyn Host,data:&StackList<ItemResource>)->usize {
- peek(data,maid_inventory::PACK_INDEX).map_or(0,|s|maid_inventory::capacity(host,&s))
+ maid_inventory::local_capacity(host,data)
 }
 
 fn potion_id(host:&dyn Host,stack:&ItemStack)->Option<String>{
@@ -104,7 +104,7 @@ fn take_slot_one(host:&mut dyn ServerHost,id:u32,index:usize)->Option<ItemStack>
 fn next_mat(host:&mut dyn ServerHost,id:u32,base:&str)->Option<&'static str>{
  let data=maid_inventory::storage(host,id).ok()?;
  let cap=cap_of(host,&data);
- let present:Vec<String>=(0..cap).filter_map(|i|peek(&data,i)).map(|s|s.item().id(host)).collect();
+ let present:Vec<String>=maid_inventory::bag_indices(cap).filter_map(|i|peek(&data,i)).map(|s|s.item().id(host)).collect();
  BREW.iter().filter(|(p,_,_)|*p==base).map(|(_,m,_)|*m).find(|m|present.iter().any(|n|n==m))
 }
 
@@ -135,7 +135,7 @@ pub fn tick(host:&mut dyn ServerHost,level:LevelRef,id:u32,dt:i32){
  if peek(&data,INPUT).is_none() {
   let cap=cap_of(host,&data);
   let mut pick=None;
-  for i in 0..cap {
+  for i in maid_inventory::bag_indices(cap) {
    let Some(s)=peek(&data,i) else {continue};
    let Some(p)=potion_id(host,&s) else {continue};
    if next_mat(host,id,&p).is_some() {pick=Some(i);break}

@@ -4,3 +4,5 @@ Source: https://github.com/TartaricAcid/TouhouLittleMaid/tree/1.20/src/main/reso
 Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/); see original_fairy_license.txt.
 Converted model meshes are distributed under the same license. Geometry rendered at NCLR scale; texture unchanged.
 The cake_box and shrine original geometries and textures are also from the same CC BY-NC-SA 4.0 official project assets. Converted OBJ meshes retain the same attribution and license.
+Tombstone model and Overworld texture: same original Touhou Little Maid 1.20 CC BY-NC-SA 4.0 assets. Mesh translated to native OBJ without redrawing.
+Default cushion model and texture come from the official Touhou Little Maid 1.20 built-in model pack (CC BY-NC-SA 4.0). Original texture unchanged.

@@ -4,6 +4,8 @@ mod altar_recipes;
 mod fairy;
 mod gift_box;
 mod shrine;
+mod tombstone;
+mod chair;
 mod log;
 mod range;
 mod maid_items;
@@ -324,7 +326,7 @@ fn toggle_wait(host:&mut dyn ServerHost,entity:EntityRef,player:PlayerRef) {
     let _=player.action_bar(host,ui(if wait {"wait_feedback"} else {"follow_feedback"}));
 }
 #[derive(Clone,Copy)]
-struct MaidMenu { window:i32, entity:EntityRef, page:usize, selected:Option<usize>, view:usize }
+struct MaidMenu { window:i32, entity:EntityRef, page:usize, bag_page:usize, selected:Option<usize>, view:usize }
 #[derive(Default)]
 struct MaidPort {
     heart: OnceLock<ParticleKey>,
@@ -347,12 +349,16 @@ impl Hooks for MaidPort {
         event.models.extend(speech::models());
         event.models.extend(fairy::models());
         event.models.extend(gift_box::models());
+        event.models.extend(tombstone::models());
+        event.models.extend(chair::models());
     }
 
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut RegisterEntityRenderersEvent<'_>) {
         event.renderers.register(MAID.into(), Arc::new(WineFoxRenderer));
         event.renderers.register(fairy::FAIRY.into(),Arc::new(fairy::FairyRenderer));
         event.renderers.register(gift_box::KIND.into(),Arc::new(gift_box::Renderer));
+        event.renderers.register(tombstone::KIND.into(),Arc::new(tombstone::Renderer));
+        event.renderers.register(chair::KIND.into(),Arc::new(chair::Renderer));
     }
 
     fn model_baking_completed(&self, host: &mut dyn ClientHost, _: &mut ModelBakingCompletedEvent) {
@@ -362,6 +368,8 @@ impl Hooks for MaidPort {
         speech::refresh(host);
         fairy::refresh(host);
         gift_box::refresh(host);
+        tombstone::refresh(host);
+        chair::refresh(host);
     }
 
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
@@ -370,6 +378,8 @@ impl Hooks for MaidPort {
         speech::refresh(host);
         fairy::refresh(host);
         gift_box::refresh(host);
+        tombstone::refresh(host);
+        chair::refresh(host);
     }
 
     fn client_resources_reloaded(&self, host: &mut dyn ClientHost, _: &mut ClientResourcesReloadedEvent) {
@@ -379,6 +389,8 @@ impl Hooks for MaidPort {
         speech::refresh(host);
         fairy::refresh(host);
         gift_box::refresh(host);
+        tombstone::refresh(host);
+        chair::refresh(host);
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
@@ -476,7 +488,6 @@ impl Hooks for MaidPort {
                     }
                 }
                 maid_inventory::favor_on_death(host,e);
-                maid_film::drop_on_death(host,e);
                 speech::death(host,e);
             }
         }
@@ -488,7 +499,7 @@ impl Hooks for MaidPort {
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
-        for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point"] {
+        for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {
             let key=registrar.item_key(&format!("touhou_little_maid:{name}"));
             registrar.item_part(key,maid_items::ItemActions{maids:self.maids.clone()});
         }
@@ -516,6 +527,8 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
+        if event.kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
+        if event.kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
         if event.kind==gift_box::KIND{if let Some(e)=host.entity(event.entity.into()){gift_box::join(host,e);}return Flow::Continue;}
         if event.kind==fairy::FAIRY {if let Ok(id)=u32::try_from(event.entity){if let Some(e)=host.entity(id){fairy::join(host,e);}}return Flow::Continue;}
         let maid = maid_here(host, event.kind, event.entity.into());
@@ -605,7 +618,7 @@ impl Hooks for MaidPort {
                     .flatten()
                     .and_then(|s|maid_inventory::status_data(host,&s,"favor"));
                 if shown!=Some(current) {
-                    let items=maid_inventory::items(host,session.entity,*uuid,session.page,session.selected,session.view);
+                    let items=maid_inventory::items(host,session.entity,*uuid,session.page,session.bag_page,session.selected,session.view);
                     let _=host.menu_set_items(*uuid,session.window,items);
                 }
             }
@@ -663,7 +676,9 @@ impl Hooks for MaidPort {
                 }
             }
             let Some(mob)=host.mob(entity) else{continue;};
-            let stationary=waiting(host,entity.id()) || maid_inventory::standing(host,entity.id());
+            let wait=waiting(host,entity.id());let fish=maid_inventory::work_mode(host,entity.id())==22;
+            chair::manage_maid(host,entity,wait,fish);
+            let stationary=wait || maid_inventory::standing(host,entity.id());
             let hurt_hold={
                 let mut h=self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner());
                 if let Some(n)=h.get_mut(&entity.id()){let hold=*n>0;*n=n.saturating_sub(1);if !hold{h.remove(&entity.id());}hold}else{false}
@@ -792,7 +807,7 @@ impl Hooks for MaidPort {
               }
               (0,i) if ((i<9&&(session.view==1||i<3))||(54..90).contains(&i))=>{
                 if let Some(menu)=host.menu(event.uuid,event.window){
-                  session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.selected,i,session.view);
+                  session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,i,session.view);
                 }
                 touched=true;
               }
@@ -807,16 +822,22 @@ impl Hooks for MaidPort {
               }
             }
             self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
-            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
             let _=host.menu_set_items(event.uuid,event.window,items);
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==2 {
+            session.bag_page^=1;session.selected=None;
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
+            let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(0..=1).contains(&event.button){
              if event.button==0 {let enabled=maid_inventory::toggle_home(host,session.entity);if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(if enabled{"家园模式已开启"}else{"已切换为跟随模式"}));}}
              else {let enabled=!maid_inventory::pickup(host,id);let _=maid_inventory::PICKUP.set(host,Holder::Entity(id),enabled);if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(if enabled{"拾取掉落物已开启"}else{"拾取掉落物已关闭"}));}}
              self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
-             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
           }
 
           // 潜行左键点背包槽：有专用界面的背包打开对应设备页。
@@ -825,7 +846,7 @@ impl Hooks for MaidPort {
             if view>0 {
               session.view=view;session.selected=None;
               self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
-              let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);
+              let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
               let _=host.menu_set_items(event.uuid,event.window,items);
               return;
             }
@@ -910,19 +931,19 @@ impl Hooks for MaidPort {
                 session.selected=None;
               },
               _=>{if let Some(menu)=host.menu(event.uuid,event.window){
-                session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.selected,index,session.view);
+                session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,index,session.view);
               }}
             }
           }
           }
         }
         self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
-        let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.selected,session.view);
+        let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
         let _=host.menu_set_items(event.uuid,event.window,items);
     }
     fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{range::impact(h,e)}
     fn living_drops(&self,host:&mut dyn ServerHost,event:&mut LivingDropsEvent<'_>)->Flow{
-        if event.kind==MAID{maid_inventory::drop_storage(host,event.entity,event.drops);}
+        if event.kind==MAID{tombstone::capture(host,event.entity,event.drops);}
         Flow::Continue
     }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
@@ -948,6 +969,14 @@ impl Hooks for MaidPort {
         if menus.get(&event.uuid).is_some_and(|s|s.window==event.window){menus.remove(&event.uuid);}
     }
     fn entity_interact(&self, mut side: HostSide<'_>,event:&mut EntityInteractEvent<'_>)->Option<InteractionResult>{
+        if event.kind==chair::KIND{
+            if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){chair::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
+            return Some(InteractionResult::Consume);
+        }
+        if event.kind==tombstone::KIND{
+            if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){tombstone::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
+            return Some(InteractionResult::Consume);
+        }
         if event.kind==gift_box::KIND{
             if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){gift_box::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
             return Some(InteractionResult::Consume);
@@ -998,10 +1027,10 @@ impl Hooks for MaidPort {
                     toggle_wait(host,entity,player);
                 }else{
                     if let Some(mob)=host.mob(entity){mob.stop(host);}
-                    let items=maid_inventory::items(host,entity,player.uuid(),0,None,0);
+                    let items=maid_inventory::items(host,entity,player.uuid(),0,0,None,0);
                     let title=Text::translate("nclr.touhou_little_maid.management",vec![Text::literal(id.to_string())]);
                     if let Ok(Some(window))=host.open_menu(player.uuid(),maid_inventory::ROWS,title,items,MenuReplace::CloseFirst){
-                        self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(owner,MaidMenu{window,entity,page:0,selected:None,view:0});
+                        self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(owner,MaidMenu{window,entity,page:0,bag_page:0,selected:None,view:0});
                     } else { let _=player.action_bar(host,ui("menu_unavailable")); }
                 }
                 return Some(InteractionResult::SuccessServer);

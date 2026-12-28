@@ -182,6 +182,7 @@ impl ItemActions {
  pub fn item_on_block(&self,h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack,pos:[i32;3],face:[i32;3])->Option<InteractionResult>{
   let id=stack.item().id(h);let n=id.strip_prefix(NS)?;
   let level=p.level(h)?;let dim=current_dim(h,level)?;
+  if n=="chair"{return super::chair::place(h,p,hand,stack,pos,face);}
   if n=="maid_egg"{
    let at=[(pos[0]+face[0]) as f64+0.5,(pos[1]+face[1]) as f64,(pos[2]+face[2]) as f64+0.5];
    let creative=p.has_infinite_materials(h)==Some(true);

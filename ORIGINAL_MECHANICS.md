@@ -34,3 +34,9 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
 - 2/2 source unit tests passed; production build pinned previously verified SDK dependency lock. Actual 26.3 catalogue: 5 entity rows 0 errors; 44 item definitions 0 model/texture errors; all 561 packaged assets/data byte-identical. ZIP CRC, mod ID, manifest and WASM SHA512 verified.
 - HMOD SHA256: `8a451b1816ed2f56c87a2d3d15fcc4409be916b59c54cf7603411c9104d5a701`.
 - The delivered file is named 车万女仆.hmod. Device rendering, combat, altar placement and revival still require real gameplay testing. 
+
+## 0.1.98 – inventory, tombstone, cushion
+- Original 9 / 21 / 33 / 45 inventory sizes. Additional slots are at new saved indices 100..108; all old equipment, accessories, backpack and device slots remain unchanged. Two-page management UI, all production/consumption, pickup/wireless IO and craft scans use the new logical storage indices. Ender backpack keeps 9 local + 27 remote; other special backpacks preserve prior behavior plus baseline storage.
+- Native original tombstone OBJ/texture (CC BY-NC-SA) collects the finalized death drops, bag, film, and any remaining equipment after clearing its slot. Owned grave is persistent, invulnerable; ordinary use is atomic all-or-nothing and sneak retrieves fitting stacks, preserving overflow. If spawn/storage fails, owner-protected unlimited-lifetime drops remain. This is safer than dropping overflow on the ground.
+- Original cushion model/texture and recipe. Native rideable seat with owner recovery and maid sitting/fishing near an owned seat. Multiple model selection/configuration still pending. 
+- Work not yet built/tested at this checkpoint.

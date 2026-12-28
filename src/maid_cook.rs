@@ -48,12 +48,12 @@ static COOK_PROGRESS:AttachmentType<i32>=AttachmentType{
 };
 
 fn cap_of(host:&dyn Host,data:&StackList<ItemResource>)->usize {
- peek(data,maid_inventory::PACK_INDEX).map_or(0,|s|maid_inventory::capacity(host,&s))
+ maid_inventory::local_capacity(host,data)
 }
 
 fn count_of(host:&dyn Host,data:&StackList<ItemResource>,name:&str)->u32 {
  let cap=cap_of(host,data);
- (0..cap).filter_map(|i|peek(data,i)).filter(|s|s.item().id(host)==name).map(|s|s.count()).sum()
+ maid_inventory::bag_indices(cap).filter_map(|i|peek(data,i)).filter(|s|s.item().id(host)==name).map(|s|s.count()).sum()
 }
 
 fn has(host:&mut dyn ServerHost,id:u32,name:&str,n:u32)->bool {
@@ -66,7 +66,7 @@ fn take_n(host:&mut dyn ServerHost,id:u32,name:&str,n:u32)->bool {
  let cap=cap_of(host,&data);
  if count_of(host,&data,name)<n {return false}
  let mut left=n;
- for i in 0..cap {
+ for i in maid_inventory::bag_indices(cap) {
   if left==0 {break}
   let Some(s)=peek(&data,i) else {continue};
   if s.item().id(host)!=name {continue}
@@ -106,7 +106,7 @@ fn bake(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,id:u32)->bool {
  if !cooking {
   let cap=cap_of(host,&data);
   let mut raw=None;
-  for i in 0..cap {
+  for i in maid_inventory::bag_indices(cap) {
    let Some(s)=peek(&data,i) else {continue};
    let name=s.item().id(host);
    if BAKE.iter().any(|(from,_)|*from==name) {raw=Some(name);break}
@@ -155,7 +155,7 @@ fn cook(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,id:u32)->bool {
 fn bake_in_pack(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,id:u32,dt:i32)->bool{
  let Ok(data)=maid_inventory::storage(host,id) else {return false};
  let cap=cap_of(host,&data);
- let found=(0..cap).filter_map(|i|peek(&data,i)).map(|s|s.item().id(host))
+ let found=maid_inventory::bag_indices(cap).filter_map(|i|peek(&data,i)).map(|s|s.item().id(host))
   .find(|n|BAKE.iter().any(|(from,_)|from==n));
  let Some(raw)=found else {return false};
  let p=COOK_PROGRESS.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0)+dt.max(1);

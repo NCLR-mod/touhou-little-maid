@@ -26,7 +26,7 @@ def mesh(name,bones):
  for b in bones:
   for c in b.get('cubes',[]):
    x,y,z=c['origin'];w,h,d=c['size'];x1,y1,z1=x+w,y+h,z+d
-   a=c.get('inflate',0.);x-=a;y-=a;z-=a;x1+=a;y1+=a;z1+=a
+   a=c.get('inflate',0.);ax=a if w else 0.;ay=a if h else 0.;az=a if d else 0.;x-=ax;y-=ay;z-=az;x1+=ax;y1+=ay;z1+=az
    u,v=c['uv']
    # Bedrock box UV layout: west, north, east, south, top, bottom.
    sides=[
@@ -54,3 +54,13 @@ B={b['name']:b for b in G['bones']}
 TEXTURE=256;SCALE=16;TEX_NAME='original_cake_box'
 mesh('box_body',[b for b in B.values() if b['name']!='top'])
 mesh('box_top',[B['top']])
+
+G=json.loads((R/'docs/original_tombstone_geometry.json').read_text())['minecraft:geometry'][0]
+B={b['name']:b for b in G['bones']}
+TEXTURE=64;SCALE=16;TEX_NAME='original_tombstone'
+mesh('tombstone',list(B.values()))
+
+G=json.loads((R/'docs/original_cushion_geometry.json').read_text())['geometry.model']
+B={b['name']:b for b in G['bones']}
+TEXTURE=64;SCALE=16;TEX_NAME='original_cushion'
+mesh('cushion',list(B.values()))

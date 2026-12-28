@@ -1,0 +1,28 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/fairy/cushion.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "fairy": "touhou_little_maid:entity/original_cushion"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        30,
+        45,
+        0
+      ],
+      "translation": [
+        0,
+        2,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    }
+  }
+}

@@ -42,14 +42,14 @@ pub fn take(host:&mut dyn ServerHost,level:LevelRef,id:u32)->Result<ItemStack,()
     let Some(found)=matched(host,level,&data) else {return Err(())};
     let mut out=found.output.clone();
     let pack=peek(&data,maid_inventory::PACK_INDEX);
-    let cap=pack.as_ref().map_or(0,|s|maid_inventory::capacity(host,s));
+    let cap=maid_inventory::local_capacity(host,&data);
     if cap==0 {return Err(())}
     let mut target=None;
-    for i in 0..cap {
+    for i in maid_inventory::bag_indices(cap) {
         if peek(&data,i).is_none(){target=Some((i,0u32));break}
     }
     if target.is_none() {
-        for i in 0..cap {
+        for i in maid_inventory::bag_indices(cap) {
             if let Some(s)=peek(&data,i) {
                 if ItemResource::of(&s).matches(&out) && s.count()+out.count()<=64 {target=Some((i,s.count()));break}
             }

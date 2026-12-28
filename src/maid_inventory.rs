@@ -11,6 +11,16 @@ pub const STATUS:usize=47;
 pub const ROWS:u8=6;
 pub const CONTAINER:usize=54;
 pub const PACK_INDEX:usize=36;
+// Preserve existing saved slots exactly: 0..36 storage, 36 pack,
+// 37..67 accessories, 200+ device slots. Nine additional storage slots
+// use previously unused 100..109, so no movement or data migration is needed.
+pub const EXTRA_BAG_START:usize=100;
+pub const BASE_BAG:usize=9;
+pub const MAX_BAG:usize=45;
+pub fn bag_index(logical:usize)->usize {if logical<36{logical}else{EXTRA_BAG_START+logical-36}}
+pub fn bag_indices(cap:usize)->impl Iterator<Item=usize>{(0..cap.min(MAX_BAG)).map(bag_index)}
+pub fn bag_offset(cap:usize,page:usize)->usize{if cap>36&&page>0{36}else{0}}
+
 const BAUBLE_INDEX:usize=37;
 pub const BAUBLE_COUNT:usize=30;
 pub fn favor_level(points:i32)->usize {match points {0..=63=>0,64..=191=>1,192..=383=>2,_=>3}}
@@ -39,14 +49,17 @@ pub fn toggle_home(h:&mut dyn ServerHost,e:EntityRef)->bool{
 pub fn home_allows(home:Option<[f64;3]>,p:[f64;3])->bool{home.is_none_or(|a|(0..3).map(|i|(p[i]-a[i]).powi(2)).sum::<f64>()<=256.)}
 pub fn standing(host:&mut dyn ServerHost,id:u32)->bool{STAND.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(false)}
 fn storage_capacity(host:&dyn Host,stack:&ItemStack)->usize{
- for (name,n) in [("touhou_little_maid:maid_backpack_small",12),("touhou_little_maid:maid_backpack_middle",24),("touhou_little_maid:maid_backpack_big",36),("touhou_little_maid:crafting_table_backpack",18),("touhou_little_maid:furnace_backpack",18)] {if Identifier::parse_namespaced(name).and_then(|k|host.item_key(&k))==Some(stack.item()){return n;}} 0
+ for (name,n) in [("touhou_little_maid:maid_backpack_small",21),("touhou_little_maid:maid_backpack_middle",33),("touhou_little_maid:maid_backpack_big",45),("touhou_little_maid:crafting_table_backpack",27),("touhou_little_maid:furnace_backpack",27),("touhou_little_maid:tank_backpack",9),("touhou_little_maid:ender_chest_backpack",9)] {if Identifier::parse_namespaced(name).and_then(|k|host.item_key(&k))==Some(stack.item()){return n;}} 0
 }
 /// Ender backpacks expose the owning player's 27-slot ender chest.
 fn is_ender_pack(host:&dyn Host,stack:&ItemStack)->bool {
  stack.item().id(host)=="touhou_little_maid:ender_chest_backpack"
 }
 pub fn capacity(host:&dyn Host,stack:&ItemStack)->usize {
- if is_ender_pack(host,stack){27}else{storage_capacity(host,stack)}
+ if is_ender_pack(host,stack){36}else{storage_capacity(host,stack)}
+}
+pub fn local_capacity(host:&dyn Host,data:&StackList<ItemResource>)->usize{
+ peek(data,PACK_INDEX).as_ref().map_or(BASE_BAG,|s|storage_capacity(host,s).max(BASE_BAG))
 }
 fn ender_slot(host:&dyn ServerHost,uuid:u128,i:usize)->Option<ItemStack> {
  let player=host.player(uuid)?;
@@ -70,7 +83,7 @@ pub fn device(host:&mut dyn ServerHost,id:u32)->usize{
   "crafting_table_backpack"=>1,"furnace_backpack"=>2,"tank_backpack"=>3,_=>0
  }
 }
-pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected:Option<usize>,view:usize)->Vec<Option<ItemStack>>{
+pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page:usize,selected:Option<usize>,view:usize)->Vec<Option<ItemStack>>{
  let mut out=vec![None;CONTAINER];let id=e.id();
  if let Some(l)=host.living(e){for (i,slot) in EQ.iter().enumerate(){out[i]=l.equipment(host,*slot);}}
  if let Ok(data)=storage(host,id){
@@ -78,7 +91,11 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected
    let pack=peek(&data,PACK_INDEX);
    let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
    let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));
-   for i in 0..cap{out[6+i]=if ender{ender_slot(host,owner,i)}else{peek(&data,i)};}
+   let offset=bag_offset(cap,bag_page);
+   for i in 0..(cap-offset).min(36){
+    let logical=offset+i;
+    out[6+i]=if ender&&logical>=BASE_BAG{ender_slot(host,owner,logical-BASE_BAG)}else{peek(&data,bag_index(logical))};
+   }
    for i in 0..6{let n=page*6+i;if n<bauble_limit(favor(host,id)){out[48+i]=peek(&data,BAUBLE_INDEX+n);}}
  }
  
@@ -94,6 +111,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected
   let work=work_mode(host,id);
   let mut data:Compound=[("work".into(),Tag::Int(work as i32)),("favor".into(),Tag::Int(points)),("page".into(),Tag::Int(page as i32)),("selected".into(),Tag::Int(selected.map_or(-1,|i|i as i32)))].into();
   data.insert("view".into(),Tag::Int(view as i32));
+  data.insert("bag_page".into(),Tag::Int(bag_page as i32));
   data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));
   if work==21 {data.insert("board".into(),Tag::String(super::maid_board::board(host,id).as_str().into()));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
@@ -132,7 +150,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,selected
 }
 #[derive(Clone)]
 enum Slot{Place(ItemPlace),Bag(usize),Ender(u128,usize)}
-fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,limit:usize,view:usize)->Option<Slot>{
+fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,bag_page:usize,limit:usize,view:usize)->Option<Slot>{
  match i{
   0..=8 if view==1=>Some(Slot::Bag(super::maid_craft::GRID+i)),
   0..=2 if view==2=>Some(Slot::Bag([super::maid_oven::INPUT,super::maid_oven::FUEL,super::maid_oven::OUT][i])),
@@ -140,7 +158,7 @@ fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,li
   81..=89=>Some(Slot::Place(ItemPlace::PlayerSlot{player:uuid,slot:(i-81) as i32})),
   _ if view!=0=>None,
  0..=5=>Some(Slot::Place(ItemPlace::Equipment{entity:id,slot:EQ[i]})),
- 6..=41 if i-6<cap=>Some(if ender{Slot::Ender(uuid,i-6)}else{Slot::Bag(i-6)}),
+ 6..=41 if i-6+bag_offset(cap,bag_page)<cap=>{let logical=i-6+bag_offset(cap,bag_page);Some(if ender&&logical>=BASE_BAG{Slot::Ender(uuid,logical-BASE_BAG)}else{Slot::Bag(bag_index(logical))})},
  BACKPACK=>Some(Slot::Bag(PACK_INDEX)),
  48..=53 if page*6+i-48<limit=>Some(Slot::Bag(BAUBLE_INDEX+page*6+i-48)),
  _=>{let _=menu;None}
@@ -199,7 +217,7 @@ fn max_for(host:&dyn Host,s:&Slot,stack:&ItemStack)->u32{
  let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){Some(Tag::Int(x))=>x.max(1) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64)};
  match s{
  Slot::Bag(i) if *i==PACK_INDEX=>if capacity(host,stack)>0{1}else{0},
- Slot::Bag(i) if *i>=BAUBLE_INDEX=>if bauble(host,stack){1}else{0},
+ Slot::Bag(i) if (BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(i)=>if bauble(host,stack){1}else{0},
  Slot::Place(ItemPlace::Equipment{slot,..})=>match slot{
  EquipmentSlot::MainHand|EquipmentSlot::OffHand=>max,
  _=>{let want=match slot{EquipmentSlot::Head=>"head",EquipmentSlot::Chest=>"chest",EquipmentSlot::Legs=>"legs",EquipmentSlot::Feet=>"feet",_=>""};
@@ -213,18 +231,18 @@ fn accepts(host:&dyn Host,slot:&Slot,stack:&ItemStack)->bool{
  stack.count()<=max
 }
 fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
- index!=BACKPACK || !data.iter().take(36).any(Option::is_some)
+ index!=BACKPACK || !(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some))
 }
 /// Click-to-select and click-to-place. All actual item movement happens on the server.
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
-pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,selected:Option<usize>,index:usize,view:usize)->Option<usize>{
+pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize)->Option<usize>{
  let id=e.id();
  let Ok(mut data)=storage(host,id)else{return selected};
  let pack=peek(&data,PACK_INDEX);
  let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
  let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));
  let limit=bauble_limit(favor(host,id));
- let resolve=|i|slot(menu,uuid,id,i,cap,ender,page,limit,view);
+ let resolve=|i|slot(menu,uuid,id,i,cap,ender,page,bag_page,limit,view);
  let Some(dst)=resolve(index)else{return selected};
  let b=read(host,&data,&dst);
  let Some(from)=selected else{return if b.is_some(){Some(index)}else{None}};
@@ -367,7 +385,7 @@ pub fn eat_from_pack(host:&mut dyn ServerHost,e:EntityRef)->bool{
  if !needs_healing(host,e){return false}
  let Ok(mut data)=storage(host,e.id())else{return false};
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- for i in 0..cap {
+ for i in bag_indices(cap) {
   let Some(stack)=peek(&data,i)else{continue};
   let Some(n)=food_value(host,&stack)else{continue};
   let Some((r,count))=data[i].clone()else{continue};
@@ -425,13 +443,13 @@ pub fn magnet_pickup(host:&mut dyn ServerHost,e:EntityRef) {
   if item.pickup_delay(host).is_none_or(|n|n>0) || item.target(host).is_some(){continue}
   let Some(stack)=item.stack(host) else{continue};
   let mut next=data.clone();
-  if next.len()<37{next.resize(37,None)}
+  let needed=bag_index(cap.saturating_sub(1))+1;if next.len()<needed.max(37){next.resize(needed.max(37),None)}
   let resource=ItemResource::of(&stack);
   let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
    Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).min(64)
   };
   let mut left=stack.count();
-  for slot in 0..cap {
+  for slot in bag_indices(cap) {
    if let Some((r,n))=&mut next[slot] {
     if r.matches(&stack) {
      let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;
@@ -439,7 +457,7 @@ pub fn magnet_pickup(host:&mut dyn ServerHost,e:EntityRef) {
    }
    if left==0{break}
   }
-  for slot in 0..cap {
+  for slot in bag_indices(cap) {
    if left==0{break}
    if next[slot].is_none(){let take=left.min(max);next[slot]=Some((resource.clone(),take));left-=take;}
   }
@@ -674,13 +692,13 @@ pub fn store_loot(host:&mut dyn ServerHost,e:EntityRef,stack:ItemStack)->Option<
   Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).min(64)
  };
  let mut left=stack.count();
- for i in 0..cap {
+ for i in bag_indices(cap) {
   if let Some((r,n))=data.get_mut(i).and_then(Option::as_mut) {
    if r.matches(&stack){let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;}
   }
   if left==0{break}
  }
- for i in 0..cap {
+ for i in bag_indices(cap) {
   if left==0{break}
   if data.get(i).is_none_or(Option::is_none){
    if data.len()<=i{data.resize(i+1,None);}
@@ -704,13 +722,13 @@ pub fn work_mode(host:&mut dyn ServerHost,id:u32)->usize {
 pub fn pack_has(host:&mut dyn ServerHost,id:u32,name:&str)->bool {
  let Ok(data)=storage(host,id)else{return false};
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- (0..cap).any(|i|peek(&data,i).is_some_and(|s|s.item().id(host)==name))
+ bag_indices(cap).any(|i|peek(&data,i).is_some_and(|s|s.item().id(host)==name))
 }
 
 pub fn pack_take_one(host:&mut dyn ServerHost,id:u32,name:&str)->Option<ItemStack> {
  let mut data=storage(host,id).ok()?;
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- for i in 0..cap {
+ for i in bag_indices(cap) {
   let Some(s)=peek(&data,i)else{continue};
   if s.item().id(host)!=name{continue}
   let one=with_count(&s,1)?;
@@ -725,7 +743,7 @@ pub fn pack_take_one(host:&mut dyn ServerHost,id:u32,name:&str)->Option<ItemStac
 pub fn pack_food(host:&mut dyn ServerHost,id:u32)->Option<(String,i32,f32)> {
  let data=storage(host,id).ok()?;
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- for i in 0..cap {
+ for i in bag_indices(cap) {
   let Some(stack)=peek(&data,i)else{continue};
   let Some(n)=food_value(host,&stack)else{continue};
   let Tag::Compound(value)=ItemResource::of(&stack).value(host,&ComponentId::new("minecraft:food")?)? else{continue};
@@ -761,7 +779,7 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
   let allowed=|h:&dyn Host,s:&ItemStack|filter.contains(&s.item().id(h))!=black;
   if export {
    let Ok(mut data)=storage(h,e.id())else{return};
-   for src in 0..cap{
+   for src in bag_indices(cap){
     let Some(stack)=peek(&data,src)else{continue};if !allowed(h,&stack){continue}
     let resource=ItemResource::of(&stack);
     let moved=h.transaction(|h,tx|{
@@ -789,4 +807,11 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
    }
   }
  }
+}
+
+#[test]fn inventory_layout_is_save_compatible(){
+ assert_eq!(bag_index(0),0);assert_eq!(bag_index(35),35);assert_eq!(bag_index(36),100);assert_eq!(bag_index(44),108);
+ let ids=bag_indices(45).collect::<Vec<_>>();assert_eq!(ids.len(),45);assert!(!ids.contains(&PACK_INDEX));assert!(ids.iter().all(|i|!((BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(i)||*i>=200)));
+ assert_eq!(bag_offset(45,1),36);assert_eq!(bag_offset(33,1),0);
+ assert_eq!(bag_indices(9).collect::<Vec<_>>(),(0..9).collect::<Vec<_>>());
 }
