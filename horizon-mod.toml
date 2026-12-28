@@ -6,3 +6,7 @@ authors = ["TartaricAcid and Touhou Little Maid contributors", "WineFoxModel: хо
 api = "0.2"
 side = "both"
 capabilities = ["registries"]
+
+[wasm]
+sha512 = "2e187cdbf2204be71b92ebcc8ec7927feb3a2e11badd39009964d2177b362686affa306c756adc28d779c628632a9cc2cc9cd0471fee8e04d440b6618e0de038"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

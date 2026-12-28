@@ -28,3 +28,9 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
 - Original shrine visual and collision shapes, owner-bound film storage, sneak retrieval, health-threshold revival (creative bypass; survival health reduced to 0.25, matching official source). NCLR sanctuary crafting recipe is an explicitly documented accessibility fallback until original structure loot is ported. Player escrow prevents loss if shrine is removed; no floating film rendering yet.
 - Fairy dropped power tokens now credit P automatically near survival/adventure players; overflow converts to XP at original 4:1 ratio. Ordinary right-click P tokens still work. Gohei holding displays P HUD when GUI is visible.
 - Source art: original new_maid_fairy, cake_box and shrine geo/texture from TartaricAcid's CC BY-NC-SA 4.0 assets. No generated textures; OBJ geometry derived from original data. 
+
+## Verified 0.1.97 package
+- Exact NCLR V2.2.1 production WASM linker/API/initialization/registration passed, including all three supplied standard libraries.
+- 2/2 source unit tests passed; production build pinned previously verified SDK dependency lock. Actual 26.3 catalogue: 5 entity rows 0 errors; 44 item definitions 0 model/texture errors; all 561 packaged assets/data byte-identical. ZIP CRC, mod ID, manifest and WASM SHA512 verified.
+- HMOD SHA256: `8a451b1816ed2f56c87a2d3d15fcc4409be916b59c54cf7603411c9104d5a701`.
+- The delivered file is named 车万女仆.hmod. Device rendering, combat, altar placement and revival still require real gameplay testing. 
