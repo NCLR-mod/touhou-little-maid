@@ -10,6 +10,18 @@ static ATTACK_SEQ:AttachmentType<i32>=AttachmentType{
   decode:|d|match d.get(&"sequence".into()){Some(Tag::Int(v))=>Ok(*v),_=>Err(AttachmentError::Decode)}
  })
 };
+// Synced aim pose only; no equipment or ammo is attached to the renderer.
+// Value packs ranged mode and a 1..10 phase. Reset on join/leave/interrupt.
+static AIM_POSE:AttachmentType<i32>=AttachmentType{
+ namespace:"touhou_little_maid",name:"ranged_aim_pose",default:||0,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{encode:|v|Ok([("pose".into(),Tag::Int(*v))].into()),decode:|d|match d.get(&"pose".into()){Some(Tag::Int(v))=>Ok(*v),_=>Err(AttachmentError::Decode)}})
+};
+static AIM:Mutex<Option<std::collections::HashMap<u32,(u8,u8)>>>=Mutex::new(None);
+pub fn aim(h:&mut dyn ServerHost,e:EntityRef,mode:u8,phase:u8){
+ let val=if matches!(mode,4|5)&&phase>0{(i32::from(mode)<<8)|i32::from(phase.min(10))}else{0};let holder=Holder::Entity(e.id());
+ if AIM_POSE.get_existing(h,holder).ok().flatten().unwrap_or(0)!=val{let _=AIM_POSE.set(h,holder,val);}
+}
+fn aim_pose(id:u32)->Option<(u8,u8)>{AIM.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 static CLIENT_TICK:AtomicU32=AtomicU32::new(0);
 static ATTACKS:Mutex<Option<std::collections::HashMap<u32,(i32,u32)>>>=Mutex::new(None);
 pub fn attack(host:&mut dyn ServerHost,e:EntityRef){
@@ -132,8 +144,9 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         }
     }
     if pose!=Pose::Sleeping && death<=0. {
+        let aimed=if !wait{aim_pose(e.id)}else{None};
         let swing=attack_weight(e.id,e.partial);
-        if !wait && swing>0. {
+        if !wait && aimed.is_none() && swing>0. {
             for (i,b) in BONES.iter().enumerate(){
                 match b.name {
                     "RightArm"=>{frame[i].rot[0]-=105.*swing;frame[i].rot[1]-=14.*swing;},
@@ -145,6 +158,21 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         }
         let pitch=l.map_or(e.pitch,|s|s.x_rot);
         let yaw=l.map_or(0.,|s|s.y_rot);
+        if let Some((mode,phase))=aimed {
+            let progress=(phase.min(9)as f32/9.).clamp(0.,1.);let w=0.65+0.35*progress;
+            let cross=mode==5;let recoil=if phase==10{8.}else{0.};
+            // Vanilla arm-posing convention adapted to Taisho's Arm/ForeArm
+            // hierarchy, smoothly layered over the original locomotion clips.
+            for(i,b)in BONES.iter().enumerate(){
+                let dst=match b.name{
+                    "RightArm"=>Some([(if cross{-76.}else{-90.})+pitch.clamp(-45.,45.)+recoil,(if cross{-30.}else{-12.})-yaw.clamp(-50.,50.)*0.3,0.]),
+                    "LeftArm"=>Some([(if cross{-65.}else{-86.})+pitch.clamp(-45.,45.),(if cross{36.}else{32.})-yaw.clamp(-50.,50.)*0.3,0.]),
+                    "RightForeArm"=>Some([(if cross{-24.}else{-8.})-14.*progress,0.,0.]),
+                    "LeftForeArm"=>Some([(if cross{-35.}else{-15.})-26.*progress,0.,0.]),
+                    _=>None,
+                };if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]+=(dst[k]-b.base[k]-frame[i].rot[k])*w;}}
+            }
+        }
         for (i,b) in BONES.iter().enumerate(){
             if b.name=="AllHead" {frame[i].rot[0]+=pitch.clamp(-50.,50.);frame[i].rot[1]-=yaw.clamp(-80.,80.);}
             // The source model's eyes are independent, allowing the original-scale face to blink.
@@ -235,6 +263,7 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
         }
     }
     }
+    {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
     let mut motion=MOTION.lock().unwrap_or_else(|e|e.into_inner());
     let m=motion.get_or_insert_with(std::collections::HashMap::new);
     m.retain(|id,_|seen.contains(id));

@@ -11,6 +11,7 @@ mod chair;
 mod skins;
 mod log;
 mod range;
+mod ranged_ai;
 mod maid_items;
 mod maid_schedule;
 mod maid_inventory;
@@ -410,9 +411,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
@@ -571,6 +572,7 @@ impl Hooks for MaidPort {
             && let Some(entity) = host.entity(id)
             && let Some(mob) = host.mob(entity)
         {
+            ranged_ai::join(host,entity);
             mob.set_persistence_required(host);
             let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
@@ -612,6 +614,7 @@ impl Hooks for MaidPort {
 
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
         if event.kind==MAID {
+            ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
@@ -627,6 +630,13 @@ impl Hooks for MaidPort {
     }
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
+        if ranged_ai::has_active(){
+            let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
+            blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
+            // Native charge clock runs at actual one-tick granularity. Only
+            // existing ranged sessions, never a full-level scan here.
+            ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
+        }
         if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
         let Some(dim)=event.level.dimension().id(host) else{return;};
         scarecrow::tick(host,event.level);
@@ -719,10 +729,10 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
-            let Some(owner)=owner_id(host,entity.id()) else{continue;};
-            if active.values().any(|m|m.entity==entity) {maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            let Some(owner)=owner_id(host,entity.id()) else{ranged_ai::cancel(host,entity);continue;};
+            if active.values().any(|m|m.entity==entity) {ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
             let mut work=maid_inventory::work_mode(host,entity.id());
             let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
             if have<maid_work::required_level(work){
@@ -731,8 +741,14 @@ impl Hooks for MaidPort {
             // Explicit battle orders take precedence over a sleeping/leisure shift
             // when a hostile target is around; resume the shift after combat.
             let ranged=(4..=7).contains(&work);
-            if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
-                combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_schedule::wake(host,entity);continue;}
+            if matches!(work,4|5){
+                if range::ready(host,entity,work)&&ranged_ai::engage(host,event.level,entity,owner,work){maid_schedule::wake(host,entity);continue;}
+                ranged_ai::cancel(host,entity);
+            }else{
+                ranged_ai::cancel(host,entity);
+                if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
+                    combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_schedule::wake(host,entity);continue;}
+            }
             if maid_schedule::tick(host,event.level,entity){continue;}
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
@@ -829,6 +845,7 @@ impl Hooks for MaidPort {
         let session=self.menus.lock().unwrap_or_else(|e|e.into_inner()).get(&event.uuid).copied();
         let Some(mut session)=session.filter(|s|s.window==event.window)else{return;};
         if !valid_menu(host,event.uuid,session) { host.close_menu(event.uuid);return; }
+        ranged_ai::cancel(host,session.entity);
         let id=session.entity.id();
         if let Ok(index)=usize::try_from(event.slot) {
           // A stale skin-picker session returns to the regular inventory.
@@ -1068,6 +1085,7 @@ impl Hooks for MaidPort {
                 let _=player.action_bar(host,ui("unowned"));
             }
             Some(owner) if owner==player.uuid() && event.hand==Hand::Main=>{
+                ranged_ai::cancel(host,entity);
                 if maid_items::interact(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::entertain(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::favor_tool(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}

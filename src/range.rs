@@ -17,22 +17,29 @@ fn rocket(h:&dyn ServerHost,e:EntityRef)->bool{
  h.living(e).and_then(|l|l.equipment(h,EquipmentSlot::OffHand)).is_some_and(|s|s.item().id(h)=="minecraft:firework_rocket")
 }
 pub fn fire(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3],targets:&[(EntityRef,[f64;3],f64)],fx:Option<ParticleKey>){
- let Some(l)=h.living(e)else{return};
+ // Danmaku/trident retain their existing work-scheduler cadence. Bow and
+ // crossbow no longer use a globally synchronized modulo shot.
+ let period=if m==6{20}else if m==7{30}else{return};
+ if level.game_time(h).is_some_and(|t|t%period==0){let _=fire_now(h,level,e,m,from,targets,fx);}
+}
+pub(crate) fn fire_now(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3],targets:&[(EntityRef,[f64;3],f64)],fx:Option<ParticleKey>)->bool{
+ let Some(l)=h.living(e)else{return false};
  let fireworks=m==5 && rocket(h,e);
- let (period,damage,sound,kind)=match m{
- 4=>(20,5.,"minecraft:entity.arrow.shoot","minecraft:arrow"),
- 5 if fireworks=>(40,9.,"minecraft:item.crossbow.shoot","minecraft:fireworks"),
- 5=>(40,8.,"minecraft:item.crossbow.shoot","minecraft:arrow"),
- 6=>(20,4.,"minecraft:entity.evoker.cast_spell","minecraft:indirect_magic"),
- 7=>(30,8.,"minecraft:item.trident.throw","minecraft:trident"),
- _=>return
+ let (damage,sound,kind)=match m{
+ 4=>(5.,"minecraft:entity.skeleton.shoot","minecraft:arrow"),
+ 5 if fireworks=>(9.,"minecraft:item.crossbow.shoot","minecraft:fireworks"),
+ 5=>(8.,"minecraft:item.crossbow.shoot","minecraft:arrow"),
+ 6=>(4.,"minecraft:entity.evoker.cast_spell","minecraft:indirect_magic"),
+ 7=>(8.,"minecraft:item.trident.throw","minecraft:trident"),
+ _=>return false
  };
- if level.game_time(h).is_none_or(|t|t%period!=0){return}
  if (m==4||m==5)&&!fireworks{
-  let Some(&(target,_,_))=targets.first()else{return};
-  if h.transaction(|h,_|fire_arrow(h,level,e,target,m)).is_err(){return}
-  super::rig::attack(h,e);e.play_sound(h,sound,0.65,1.);return
+  let Some(&(target,_,_))=targets.first()else{return false};
+  if h.transaction(|h,_|fire_arrow(h,level,e,target,m)).is_err(){return false}
+  let pitch=if m==4{let r=(level.game_time(h).unwrap_or(0)as u64).wrapping_mul(6364136223846793005).wrapping_add(u64::from(e.id()));1./(0.8+((r>>32)%1000)as f32/1000.*0.4)}else{1.};
+  e.play_sound(h,sound,1.,pitch);return true
  }
+ if targets.is_empty(){return false}
  if h.transaction(|h,_|{
   if fireworks{
    let mut s=l.equipment(h,EquipmentSlot::OffHand).ok_or(())?;
@@ -52,8 +59,8 @@ pub fn fire(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3
    if !targets.iter().take(if m==6{3}else{1}).map(|(t,_,_)|physical(h,level,e,*t,m,damage)).fold(false,|a,b|a||b){return Err(())}
   }
   Ok(())
- }).is_err(){return}
- super::rig::attack(h,e);
+ }).is_err(){return false}
+ if m!=5{super::rig::attack(h,e);}
  e.play_sound(h,sound,0.65,1.);
  for &(target,to,_) in targets.iter().take(if m==6{3}else{1}){
   if let Some(key)=fx{
@@ -64,6 +71,7 @@ pub fn fire(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3
   }
   if fireworks{let _=target.hurt(h,kind,damage,Some(e),Some(e));}
  }
+ true
 }
 
 pub(crate) fn is_arrow(id:&str)->bool{matches!(id,"minecraft:arrow"|"minecraft:spectral_arrow"|"minecraft:tipped_arrow")}
