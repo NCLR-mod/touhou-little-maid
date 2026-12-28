@@ -1,0 +1,9 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/original_skins/houraisan_kaguya_legleft.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "skin": "touhou_little_maid:entity/original_skins/houraisan_kaguya"
+  }
+}

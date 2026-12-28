@@ -94,7 +94,7 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   if let Some(s)=compound(d,"schedule"){SCHEDULE.set(h,holder,s).map_err(|_|())?;}
   if let Some(s)=compound(d,"home"){inv::HOME.set(h,holder,s).map_err(|_|())?;}
   inv::PICKUP.set(h,holder,int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
-  super::skins::MODEL.set(h,holder,int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
+  super::skins::MODEL.set(h,holder,int_tag(d,"model").unwrap_or(0).clamp(0,super::skins::MAX_MODEL)).map_err(|_|())?;
   super::maid_schedule::SHIFT.set(h,holder,int_tag(d,"shift").unwrap_or_else(||if compound(d,"schedule").is_some_and(|s|!s.is_empty()){0}else{2}).clamp(0,2)).map_err(|_|())?;
   if int_tag(d,"invulnerable")==Some(1) && !e.set_invulnerable(h,true){return Err(())}
   if let Some(n)=str_tag(d,"name"){e.set_custom_name(h,Some(Text::literal(n))).map_err(|_|())?;}

@@ -826,6 +826,15 @@ impl Hooks for MaidPort {
         if !valid_menu(host,event.uuid,session) { host.close_menu(event.uuid);return; }
         let id=session.entity.id();
         if let Ok(index)=usize::try_from(event.slot) {
+          // 原版模型选择页使用独立的服务端会话，避免将模型按钮当作背包操作。
+          if session.view==4{
+            let page=session.selected.unwrap_or(0).min(skins::pages()-1);
+            if event.mode==0&&index==maid_inventory::BACKPACK{session.view=0;session.selected=None;}
+            else if event.mode==2&&index==maid_inventory::STATUS&&(0..=1).contains(&event.button){session.selected=Some(if event.button==0{page.saturating_sub(1)}else{(page+1).min(skins::pages()-1)});}
+            else if event.mode==2&&index==maid_inventory::STAND_SLOT&&(0..=8).contains(&event.button){if let Some(n)=skins::page_model(page,event.button as usize){let _=skins::choose(host,session.entity,n);}}
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           // 设备页（工作台/熔炉/水箱）：整页自己处理，处理完刷新槽位并返回。
           if session.view!=0 {
             let mut touched=false;
@@ -862,6 +871,11 @@ impl Hooks for MaidPort {
             return;
           }
           let current_work=maid_inventory::work_mode(host,id);
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==7{
+            session.view=4;session.selected=Some(skins::chosen(host,id) as usize/skins::PAGE_SIZE);
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(5..=6).contains(&event.button){
             let n=maid_schedule::cycle(host,session.entity,event.button==6);
             if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("日程：{}",maid_schedule::name(n))));}

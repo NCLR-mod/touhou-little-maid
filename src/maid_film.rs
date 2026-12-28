@@ -75,7 +75,7 @@ pub fn tooltip(host:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
 pub fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,d:&Compound)->Result<(),()> {
  let holder=Holder::Entity(e.id());
  super::OWNER.set(h,holder,format!("{:032x}",p.uuid())).map_err(|_|())?;
- super::skins::MODEL.set(h,holder,super::maid_items::int_tag(d,"model").unwrap_or(0).clamp(0,3)).map_err(|_|())?;
+ super::skins::MODEL.set(h,holder,super::maid_items::int_tag(d,"model").unwrap_or(0).clamp(0,super::skins::MAX_MODEL)).map_err(|_|())?;
  super::maid_schedule::SHIFT.set(h,holder,super::maid_items::int_tag(d,"shift").unwrap_or(2).clamp(0,2)).map_err(|_|())?;
  if let Some(Tag::Compound(s))=d.get(&"schedule".into()){super::maid_items::SCHEDULE.set(h,holder,s.clone()).map_err(|_|())?;}
  if let Some(Tag::Compound(s))=d.get(&"home".into()){maid_inventory::HOME.set(h,holder,s.clone()).map_err(|_|())?;}
