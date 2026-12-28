@@ -302,9 +302,15 @@ const MAID_NAME: &str = "entity.touhou_little_maid.maid";
 /// 女仆判定：优先看钩子给的 kind，再按实体真实类型兜底。
 /// 模板实体（"template": "minecraft:wandering_trader"）在部分路径上 event.kind 可能不是我们自己声明的 id，
 /// 只按 kind 比较会让整套女仆逻辑静默失效（右键落到原版商人交易）。
+fn event_kind(host:&dyn Host,kind:&str,entity:u32)->String{
+    // A native living template may report its vanilla id on a hook. Never
+    // replace a confirmed mod id; otherwise inspect the actual entity id.
+    if kind.starts_with("touhou_little_maid:"){return kind.to_owned()}
+    host.entity(entity).and_then(|e|e.kind(host)).map(|k|k.id(host))
+        .filter(|k|k.starts_with("touhou_little_maid:")).unwrap_or_else(||kind.to_owned())
+}
 fn maid_here(host:&mut dyn ServerHost,kind:&str,entity:u32)->bool{
-    if kind==MAID{return true}
-    host.entity(entity).and_then(|e|e.kind(host)).is_some_and(|k|k.id(host)==MAID)
+    event_kind(host,kind,entity)==MAID
 }
 
 static SUBS_EI:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
@@ -356,6 +362,7 @@ impl Hooks for MaidPort {
         event.models.extend(tombstone::models());
         event.models.extend(chair::models());
         event.models.extend(skins::models());
+        event.models.extend(altar::models());
     }
 
     fn register_entity_renderers(&self, _: &RegistrationContext, event: &mut RegisterEntityRenderersEvent<'_>) {
@@ -376,6 +383,7 @@ impl Hooks for MaidPort {
         tombstone::refresh(host);
         chair::refresh(host);
         skins::reset();
+        altar::reset_display();
     }
 
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
@@ -387,6 +395,7 @@ impl Hooks for MaidPort {
         tombstone::refresh(host);
         chair::refresh(host);
         skins::reset();
+        altar::reset_display();
     }
 
     fn client_resources_reloaded(&self, host: &mut dyn ClientHost, _: &mut ClientResourcesReloadedEvent) {
@@ -399,6 +408,7 @@ impl Hooks for MaidPort {
         tombstone::refresh(host);
         chair::refresh(host);
         skins::reset();
+        altar::reset_display();
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
@@ -450,6 +460,7 @@ impl Hooks for MaidPort {
     }
     fn render_level_stage(&self,host:&dyn ClientHost,event:&mut RenderLevelStageEvent<'_>){
         speech::render_stickers(host,event);
+        altar::render_display(event);
     }
     fn living_incoming_damage(&self,_host:&mut dyn LevelRandomHost,event:&mut LivingIncomingDamageEvent<'_>)->Flow {
         if event.kind!=MAID {return Flow::Continue;}
@@ -485,8 +496,9 @@ impl Hooks for MaidPort {
         }
     }
     fn living_death(&self,host:&mut dyn ServerHost,event:&mut LivingDeathEvent<'_>)->Flow{
-        if event.kind==fairy::FAIRY{fairy::drop_power(host,event.entity);}
-        if event.kind==MAID {
+        let kind=event_kind(host,event.kind,event.entity);
+        if kind==fairy::FAIRY{fairy::drop_power(host,event.entity);}
+        if kind==MAID {
             if let Some(e)=host.entity(event.entity) {
                 if !matches!(event.source.damage_type,"minecraft:out_of_world"|"minecraft:generic_kill") &&
                     maid_inventory::wear_bauble(host,event.entity,"touhou_little_maid:ultramarine_orb_elixir",6) {
@@ -536,11 +548,12 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
-        if event.kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
-        if event.kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
-        if event.kind==gift_box::KIND{if let Some(e)=host.entity(event.entity.into()){gift_box::join(host,e);}return Flow::Continue;}
-        if event.kind==fairy::FAIRY {if let Ok(id)=u32::try_from(event.entity){if let Some(e)=host.entity(id){fairy::join(host,e);}}return Flow::Continue;}
-        let maid = maid_here(host, event.kind, event.entity.into());
+        let kind=event_kind(host,event.kind,event.entity.into());
+        if kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
+        if kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
+        if kind==gift_box::KIND{if let Some(e)=host.entity(event.entity.into()){gift_box::join(host,e);}return Flow::Continue;}
+        if kind==fairy::FAIRY{if let Some(e)=host.entity(event.entity.into()){fairy::join(host,e);}return Flow::Continue;}
+        let maid = kind == MAID;
         if JOIN_LOG.fetch_add(1, Relaxed) < 30 {
             let subs = <Self as Hooks>::subscribed(self);
             let has = subs.iter().flatten().any(|h| *h as usize == mod_api::HookId::EntityInteract as usize);
@@ -611,6 +624,7 @@ impl Hooks for MaidPort {
         fairy::tick(host,event.level);
         gift_box::tick_level(host,event.level);
         altar::collect_orbs(host,event.level);
+        altar::sync_display(host,event.level);
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
         for (uuid,session) in &active {
@@ -958,9 +972,10 @@ impl Hooks for MaidPort {
     }
     fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{range::impact(h,e)}
     fn living_drops(&self,host:&mut dyn ServerHost,event:&mut LivingDropsEvent<'_>)->Flow{
-        if event.kind==MAID{tombstone::capture(host,event.entity,event.drops);}
-        if event.kind==tombstone::KIND{tombstone::fallback_drops(host,event.entity,event.drops);}
-        if event.kind==chair::KIND{chair::drop_if_killed(host,event.entity,event.drops);}
+        let kind=event_kind(host,event.kind,event.entity);
+        if kind==MAID{tombstone::capture(host,event.entity,event.drops);}
+        if kind==tombstone::KIND{tombstone::fallback_drops(host,event.entity,event.drops);}
+        if kind==chair::KIND{chair::drop_if_killed(host,event.entity,event.drops);}
         Flow::Continue
     }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
@@ -986,21 +1001,22 @@ impl Hooks for MaidPort {
         if menus.get(&event.uuid).is_some_and(|s|s.window==event.window){menus.remove(&event.uuid);}
     }
     fn entity_interact(&self, mut side: HostSide<'_>,event:&mut EntityInteractEvent<'_>)->Option<InteractionResult>{
-        if event.kind==chair::KIND{
+        let id=u32::try_from(event.entity).unwrap_or(u32::MAX);
+        let kind=match &side{HostSide::Server(h)=>event_kind(*h,event.kind,id),HostSide::Client(h)=>event_kind(*h,event.kind,id)};
+        if kind==chair::KIND{
             if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){chair::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
             return Some(InteractionResult::Consume);
         }
-        if event.kind==tombstone::KIND{
+        if kind==tombstone::KIND{
             if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){tombstone::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
             return Some(InteractionResult::Consume);
         }
-        if event.kind==gift_box::KIND{
+        if kind==gift_box::KIND{
             if let HostSide::Server(h)=side {if let (Some(e),Some(p))=(u32::try_from(event.entity).ok().and_then(|id|h.entity(id)),h.players().acting_player()){gift_box::interact(h,e,p,event.hand);return Some(InteractionResult::SuccessServer);}}
             return Some(InteractionResult::Consume);
         }
-        let mut maid = event.kind == MAID;
+        let maid = kind == MAID;
         if let HostSide::Server(ref mut h)=side {
-            maid = maid_here(*h, event.kind, u32::try_from(event.entity).unwrap_or(u32::MAX));
             let typ = u32::try_from(event.entity).ok().and_then(|id|h.entity(id)).and_then(|e|e.kind(*h)).map(|k|k.id(*h)).unwrap_or_default();
             log::crumb(*h,&format!("interact kind={} real={} maid={} hand={:?}", event.kind, typ, maid, event.hand));
             log::slog(*h,&format!("interact kind={} real={} maid={} hand={:?}", event.kind, typ, maid, event.hand));

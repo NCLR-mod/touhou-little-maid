@@ -154,6 +154,7 @@ pub fn client_tick(h:&mut dyn ClientHost){
  use std::sync::atomic::Ordering::Relaxed;
  let value=h.local_player().filter(|p|h.living(p.entity()).and_then(|l|l.equipment(h,EquipmentSlot::MainHand)).is_some_and(|s|matches!(s.item().id(h).as_str(),"touhou_little_maid:hakurei_gohei"|"touhou_little_maid:sanae_gohei"))).map(|p|POWER.get_existing(h,Holder::Player(p.uuid())).ok().flatten().unwrap_or(0)).unwrap_or(-1);
  HUD.store(value,Relaxed);
+ display_tick(h);
 }
 pub fn hud(e:&mut GuiRenderPostEvent<'_>){
  use std::sync::atomic::Ordering::Relaxed;
@@ -161,3 +162,74 @@ pub fn hud(e:&mut GuiRenderPostEvent<'_>){
  e.batch.fill([5.,5.,74.,20.],0x9a171317);e.batch.fill([8.,18.,68.,3.],0xff482736);e.batch.fill([8.,18.,68.*(p as f32/500.).clamp(0.,1.),3.],0xffed4b58);
  e.batch.text(&format!("P {:.2}/5.00",p as f32/100.),[8.,7.],0xffffeeee,true);
 }
+
+// Offerings are client-only visual copies of existing escrow, not item
+// entities. No second inventory, spawning, pickup, despawn or duplicate drops.
+mod display_models { include!("altar_display_models.rs"); }
+use std::sync::Mutex;
+use std::collections::HashMap;
+type Offering=([f64;3],String);
+// Sync only the six item IDs and position, never actual escrow stacks/NBT.
+static ALTAR_VIEW:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"altar_visual_only",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:true,sync:true};
+pub fn sync_display(h:&mut dyn ServerHost,level:LevelRef){
+ if level.game_time(h).is_none_or(|t|t%20!=0){return}
+ for p in h.players().server_players().into_iter().filter(|p|p.level(h)==Some(level)).collect::<Vec<_>>(){
+  let holder=Holder::Player(p.uuid());
+  let d=ALTAR.get_existing(h,holder).ok().flatten().unwrap_or_default();
+  let mut view=Compound::new();
+  if let Some((c,r,dim))=core(&d){
+   view=base(c,r,&dim);
+   for i in 0..6{if let Some(s)=slot(h,&d,i){let id=s.item().id(h);view.insert(slot_key(i).as_str().into(),Tag::String(id.as_str().into()));}}
+  }
+  if ALTAR_VIEW.get_existing(h,holder).ok().flatten().unwrap_or_default()!=view{let _=ALTAR_VIEW.set(h,holder,view);}
+ }
+}
+static DISPLAY:Mutex<Option<Vec<Offering>>>=Mutex::new(None);
+static DISPLAY_MODELS:Mutex<Option<HashMap<String,ModelRef>>>=Mutex::new(None);
+static DISPLAY_INDEX:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+fn model_id(item:&str)->String{format!("touhou_little_maid:altar/{}",item.replace(':',"_"))}
+pub fn models()->Vec<String>{display_models::ITEMS.iter().map(|s|model_id(s)).collect()}
+pub fn reset_display(){*DISPLAY_MODELS.lock().unwrap_or_else(|e|e.into_inner())=None;*DISPLAY.lock().unwrap_or_else(|e|e.into_inner())=None;}
+fn display_tick(h:&mut dyn ClientHost){
+ let entries=(||{
+  let p=h.local_player()?;let l=p.level(h)?;
+  let d=ALTAR_VIEW.get_existing(h,Holder::Player(p.uuid())).ok().flatten()?;
+  let (c,r,dim)=core(&d)?;
+  if l.dimension().id(h).as_deref()!=Some(dim.as_str()){return None}
+  let center=p.entity().position(h)?;
+  if (center[0]-c[0] as f64).abs()>40.||(center[2]-c[2] as f64).abs()>40.{return None}
+  let mut v=Vec::new();
+  for (i,[x,z]) in POSTS.iter().enumerate(){
+   let Some(item)=maid_items::str_tag(&d,slot_key(i).as_str())else{continue};
+   let a=at(c,r,*x,2,*z);
+   if !l.block(h,a).is_some_and(|b|is_log(&b.id(h))){continue}
+   v.push(([a[0] as f64+0.5,a[1] as f64+1.38,a[2] as f64+0.5],item));
+  }
+  Some(v)
+ })().unwrap_or_default();
+ // Resolve one requested handle per tick, never call the host under a lock.
+ let missing=if entries.is_empty(){None}else{
+  let i=DISPLAY_INDEX.fetch_add(1,std::sync::atomic::Ordering::Relaxed)%entries.len();let s=&entries[i].1;
+  (display_models::ITEMS.contains(&s.as_str())&&DISPLAY_MODELS.lock().unwrap_or_else(|e|e.into_inner()).as_ref().is_none_or(|m|!m.contains_key(s))).then(||s.clone())
+ };
+ if let Some(item)=missing{if let Some(id)=Identifier::parse_namespaced(&model_id(&item)){if let Ok(model)=h.render_assets().model(&id){DISPLAY_MODELS.lock().unwrap_or_else(|e|e.into_inner()).get_or_insert_with(HashMap::new).insert(item,model);}}}
+ *DISPLAY.lock().unwrap_or_else(|e|e.into_inner())=Some(entries);
+}
+pub fn render_display(event:&mut RenderLevelStageEvent<'_>){
+ if event.stage!=RenderLevelStage::AfterLevel{return}
+ let entries=DISPLAY.lock().unwrap_or_else(|e|e.into_inner()).clone().unwrap_or_default();
+ let time=(event.view.game_time.rem_euclid(24000) as f32+event.view.partial_tick)*0.06;
+ for (i,(mut at,item)) in entries.into_iter().enumerate(){
+  let dist=(at[0]-event.view.camera[0]).hypot(at[2]-event.view.camera[2]);if dist>32.{continue}
+  let t=time+i as f32*0.65;at[1]+=(t.sin()*0.095) as f64;
+  let (sn,cs)=t.sin_cos();let k=0.52;
+  let tr=[cs*k,0.,sn*k,-(cs+sn)*k*0.5,0.,k,0.,-k*0.5,-sn*k,0.,cs*k,(sn-cs)*k*0.5];
+  let model=DISPLAY_MODELS.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&item)).copied();
+  if let Some(model)=model{if event.draw.draw_model_instances(model,&[ModelInstance::new(at,tr,0xffffffff,LightCoords::FULL_BRIGHT,Overlay::NONE)]).is_ok(){continue}}
+  // Special renderer items and unknown/custom ingredients retain a visible
+  // name instead of showing a missing-model cube.
+  let name=match item.as_str(){"minecraft:chest"=>"箱子".to_owned(),"minecraft:trapped_chest"=>"陷阱箱".to_owned(),"minecraft:ender_chest"=>"末影箱".to_owned(),"minecraft:shield"=>"盾牌".to_owned(),_=>item.rsplit(':').next().unwrap_or(&item).replace('_'," ")};
+  let _=event.draw.text(&WorldText::new(at,name,0xffffe4aa,WorldDepth::Tested).scale(0.62));
+ }
+}
+#[test]fn offering_model_catalog(){assert!(display_models::ITEMS.contains(&"minecraft:diamond"));assert!(display_models::ITEMS.contains(&"touhou_little_maid:film"));assert_eq!(model_id("minecraft:diamond"),"touhou_little_maid:altar/minecraft_diamond");}

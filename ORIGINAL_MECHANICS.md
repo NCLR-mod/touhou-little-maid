@@ -47,3 +47,7 @@ EntityFairy, MiscConfig, TaskManager, FavorabilityManager, ItemSmartSlab.
 - NCLR V2.2.1 SDK `cargo check --locked --lib` 和 `cargo test --locked --lib`（4/4）通过；正式 WASM build/check 通过。
 - 官方生产 verifier: 三套 std 链接、包链接/API/init/registration 通过；ZIP CRC、ID `touhou_little_maid`、WASM SHA512、618 资源逐字节通过。7 个真实实体行、45 个物品模型/贴图检查通过。
 - 正式 HMOD SHA256 `cb7ba1f54e3b78b36050147a40d580c97f4fe8c824137e409e3a7949ee35dc20`。未声明实机视觉或游戏行为测试通过。
+
+## 0.1.99 – altar offering display and native entity identity
+- Mod entity join, death, drops and both sides of interaction now resolve actual mod identity when a native template reports a vanilla kind. Prevents a villager prototype's normal trade UI from swallowing tombstone, cushion, or cake box interactions.
+- Six original pillars now show the owner’s offering items, with slow rotation/bobbing, from a small client-only synced projection (position + item IDs only; actual item NBT and escrow remain server-side). No real duplicate item entities. 66 standalone models reference actual 26.3 vanilla models/textures or existing original mod textures; no hand-drawn images. Special-renderer shield/chest variants and other unknown items show a fallback label rather than a missing-model cube. Visuals currently owner-local and aren't yet verified on a real device.
