@@ -909,6 +909,23 @@ pub fn pack_take_one(host:&mut dyn ServerHost,id:u32,name:&str)->Option<ItemStac
  None
 }
 
+/// Real available arrow stack in original backpack slot order. Return ONE
+/// item with all its actual components (including tipped-arrow potion contents).
+/// Infinite bows may inspect the same stack without changing inventory.
+pub fn pack_arrow(host:&mut dyn ServerHost,id:u32,consume:bool)->Option<ItemStack>{
+ let mut data=storage(host,id).ok()?;
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
+ for i in bag_indices(cap){
+  let Some(s)=peek(&data,i)else{continue};
+  if !super::range::is_arrow(&s.item().id(host)){continue}
+  let one=with_count(&s,1)?;
+  if !consume{return Some(one)}
+  let(r,n)=data[i].clone()?;data[i]=if n>1{Some((r,n-1))}else{None};
+  return BAG.set(host,Holder::Entity(id),data).ok().map(|_|one)
+ }
+ None
+}
+
 pub fn pack_food(host:&mut dyn ServerHost,id:u32)->Option<(String,i32,f32)> {
  let data=storage(host,id).ok()?;
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
