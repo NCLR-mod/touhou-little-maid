@@ -792,7 +792,7 @@ impl Hooks for MaidPort {
                         let d=(at[0]-to[0]).powi(2)+(at[1]-to[1]).powi(2)+(at[2]-to[2]).powi(2);
                         if d<4. && event.level.line_of_sight(host,[at[0],at[1]+1.3,at[2]],[to[0],to[1]+1.,to[2]])==Some(true) {
                             mob.stop(host);
-                            if time%20==0 {if maid_animals::act(host,event.level,entity,t,work,home)&&work==11{rig::attack(host,entity);}targets.remove(&entity.id());}
+                            if time%(if work==17{40}else{20})==0 {if maid_animals::act(host,event.level,entity,t,work,home){rig::attack(host,entity);}targets.remove(&entity.id());}
                         } else {mob.move_to(host,to,0.5);}
                     }
                     continue;

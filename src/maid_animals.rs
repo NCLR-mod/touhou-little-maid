@@ -8,15 +8,120 @@ fn number(t:Option<&Tag>)->i32 {
 fn main_hand(host:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
  host.living(e)?.equipment(host,EquipmentSlot::MainHand)
 }
-fn food_for(kind:&str)->&'static [&'static str] {
- match kind {
-  "minecraft:cow"|"minecraft:mooshroom"|"minecraft:sheep"|"minecraft:goat"=>&["minecraft:wheat"],
-  "minecraft:pig"=>&["minecraft:carrot","minecraft:potato","minecraft:beetroot"],
-  "minecraft:chicken"=>&["minecraft:wheat_seeds","minecraft:beetroot_seeds","minecraft:melon_seeds","minecraft:pumpkin_seeds"],
-  "minecraft:rabbit"=>&["minecraft:carrot","minecraft:golden_carrot","minecraft:dandelion"],
-  _=>&[]
- }
+// Original TaskMilk/MaidMilkTask and MaidFeedAnimalTask, pinned 8a3ac5e.
+// Read the exact registered native animal-food tags, not item-name suffixes.
+fn food_tag(kind:&str)->Option<&'static str>{
+ Some(match kind{
+  "minecraft:cow"|"minecraft:mooshroom"=>"minecraft:cow_food",
+  "minecraft:sheep"=>"minecraft:sheep_food",
+  "minecraft:goat"=>"minecraft:goat_food",
+  "minecraft:pig"=>"minecraft:pig_food",
+  "minecraft:chicken"=>"minecraft:chicken_food",
+  "minecraft:rabbit"=>"minecraft:rabbit_food",
+  _=>return None
+ })
 }
+const HAND_SLOTS:[EquipmentSlot;2]=[EquipmentSlot::MainHand,EquipmentSlot::OffHand];
+type StockCells=Vec<(FoodPlace,Option<ItemStack>)>;
+struct Stock{bag:StackList<ItemResource>,cells:StockCells}
+fn stock(h:&mut dyn ServerHost,m:EntityRef)->Option<Stock>{
+ let bag=inv::storage(h,m.id()).ok()?;let cap=inv::local_capacity(h,&bag);
+ let l=h.living(m)?;
+ let mut cells:StockCells=inv::bag_indices(cap).map(|i|(FoodPlace::Bag(i),inv::peek(&bag,i))).collect();
+ for slot in HAND_SLOTS{cells.push((FoodPlace::Hand(slot),l.equipment(h,slot)));}
+ Some(Stock{bag,cells})
+}
+fn same_cell(a:&Option<ItemStack>,b:&Option<ItemStack>)->bool{
+ match(a,b){(None,None)=>true,(Some(a),Some(b))=>a.count()==b.count()&&ItemResource::of(a).matches(b),_=>false}
+}
+fn one_less(s:&ItemStack)->Option<Option<ItemStack>>{
+ if s.count()==0{return None}
+ if s.count()==1{return Some(None)}
+ let mut next=s.clone();next.set_count(s.count()-1).ok()?;Some(Some(next))
+}
+// The original requires an empty slot BEFORE the task starts, and inserts
+// into the first empty cell AFTER shrinking the first bucket (bag then hands).
+fn milk_indices<T>(cells:&[Option<(T,u32)>],is_bucket:impl Fn(&T)->bool)->Option<(usize,usize)>{
+ if !cells.iter().any(Option::is_none){return None}
+ let src=cells.iter().position(|s|s.as_ref().is_some_and(|(v,n)|*n>0&&is_bucket(v)))?;
+ let dst=cells.iter().enumerate().position(|(i,s)|s.is_none()||
+  (i==src&&s.as_ref().is_some_and(|(_,n)|*n==1)))?;
+ Some((src,dst))
+}
+fn milk_plan(h:&mut dyn ServerHost,m:EntityRef)->Option<(Stock,StockCells)>{
+ let before=stock(h,m)?;
+ let bucket=Identifier::parse_namespaced("minecraft:bucket").and_then(|id|h.item_key(&id))?;
+ let items:Vec<_>=before.cells.iter().map(|(_,s)|s.as_ref().map(|s|(s.item(),s.count()))).collect();
+ let (src,dst)=milk_indices(&items,|id|*id==bucket)?;
+ let key=Identifier::parse_namespaced("minecraft:milk_bucket").and_then(|i|h.item_key(&i))?;
+ let mut next=before.cells.clone();
+ next[src].1=one_less(next[src].1.as_ref()?)?;
+ if next[dst].1.is_some(){return None}
+ next[dst].1=Some(ItemStack::of(key));
+ Some((before,next))
+}
+// The NCLR attachment writes participate in host.transaction. Living
+// equipment writes are immediate; on refusal roll back only our exact writes.
+fn commit_stock(h:&mut dyn ServerHost,m:EntityRef,before:Stock,next:StockCells)->bool{
+ if next.len()!=before.cells.len(){return false}
+ let mut bag=before.bag.clone();
+ let mut touched_bag=false;
+ let mut hands=Vec::new();
+ for ((place,old),(dst,new)) in before.cells.iter().zip(&next){
+  if place!=dst{return false}if same_cell(old,new){continue}
+  match place{
+   FoodPlace::Bag(i)=>{if bag.len()<=*i{bag.resize(i+1,None)}bag[*i]=new.as_ref().map(|s|(ItemResource::of(s),s.count()));touched_bag=true;}
+   FoodPlace::Hand(slot)=>hands.push((*slot,old.clone(),new.clone()))
+  }
+ }
+ let mut applied:Vec<(EquipmentSlot,Option<ItemStack>,Option<ItemStack>)>=Vec::new();
+ let result=h.transaction(|host,_|{
+  if host.entity(m.id())!=Some(m)||!inv::storage_unchanged(&inv::storage(host,m.id()).map_err(|_|())?,&before.bag){return Err(())}
+  let l=host.living(m).ok_or(())?;
+  for (place,old) in &before.cells{if let FoodPlace::Hand(slot)=place{
+   if !same_cell(&l.equipment(host,*slot),old){return Err(())}
+  }}
+  for (slot,old,new) in &hands{
+   if l.set_equipment(host,*slot,new.clone())!=Ok(true){return Err(())}
+   applied.push((*slot,old.clone(),new.clone()));
+   if !same_cell(&l.equipment(host,*slot),new){return Err(())}
+  }
+  if touched_bag{inv::BAG.set(host,Holder::Entity(m.id()),bag).map_err(|_|())?;}
+  Ok::<(),()>(())
+ });
+ if result.is_err(){
+  if let Some(l)=h.living(m){
+   for (slot,old,new) in applied.into_iter().rev(){
+    if same_cell(&l.equipment(h,slot),&new){let _=l.set_equipment(h,slot,old);}
+   }
+  }
+  return false
+ }
+ true
+}
+fn available_food(h:&mut dyn ServerHost,m:EntityRef,kind:&str)->Option<(FoodPlace,ItemStack)>{
+ let id=food_tag(kind).and_then(Identifier::parse_namespaced)?;
+ let tag=h.tags().key(&id)?;
+ let inv=stock(h,m)?;
+ inv.cells.into_iter().find_map(|(place,s)|s.filter(|s|s.count()>0&&h.tags().is_in_tag(s.item(),tag)==Some(true)).map(|s|(place,s)))
+}
+fn breeding_ready(nbt:&Compound)->bool{
+ matches!(nbt.get(&"Age".into()),Some(Tag::Int(0)))&&matches!(nbt.get(&"InLove".into()),Some(Tag::Int(0)))
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]enum FeedAction{Feed,Cull}
+fn feed_action(count:i64,armed:bool)->Option<FeedAction>{
+ // Original priority 5 feeds below the cap; priority 6 population attack
+ // requires count >= cap - 2. With the same eligible target, feeding wins.
+ if count<FEED_MAX{Some(FeedAction::Feed)}else if count>=FEED_ATTACK&&armed{Some(FeedAction::Cull)}else{None}
+}
+fn mainhand_attack_component(tag:Option<&Tag>)->bool{
+ let rows=match tag{Some(Tag::Compound(c))=>match c.get(&"modifiers".into()){Some(Tag::List(v))=>v,_=>return false},Some(Tag::List(v))=>v,_=>return false};
+ rows.iter().any(|row|{let Tag::Compound(c)=row else{return false};
+  matches!(c.get(&"type".into()),Some(Tag::String(s)) if matches!(s.to_string_lossy().as_str(),"minecraft:attack_damage"|"minecraft:generic.attack_damage"))&&
+  match c.get(&"slot".into()){None=>true,Some(Tag::String(s))=>matches!(s.to_string_lossy().as_str(),"mainhand"|"hand"|"any"),_=>false}
+ })
+}
+
 // Candidate filter only: the native Shearable operation is authoritative.
 fn shear_candidate(kind:&str,age:i32,sheared:bool,pumpkin:bool)->bool{
  match kind{
@@ -27,21 +132,16 @@ fn shear_candidate(kind:&str,age:i32,sheared:bool,pumpkin:bool)->bool{
   _=>false
  }
 }
-fn available_food(host:&mut dyn ServerHost,maid:EntityRef,kind:&str)->Option<&'static str>{
- food_for(kind).iter().copied().find(|f|inv::pack_has(host,maid.id(),f))
-}
 /// 原版 MaidConfig.FEED_ANIMAL_MAX_NUMBER 默认 50，攻击阈值是上限 - 2。
 pub const FEED_MAX:i64=50;
 const FEED_ATTACK:i64=FEED_MAX-2;
 /// 原版按 instanceof Animal 计数，这里贴近地列出会走繁殖的动物。
 const ANIMALS:&[&str]=&["minecraft:wolf","minecraft:cat","minecraft:ocelot","minecraft:fox","minecraft:horse","minecraft:donkey","minecraft:mule","minecraft:llama","minecraft:trader_llama","minecraft:panda","minecraft:bee","minecraft:turtle","minecraft:polar_bear","minecraft:hoglin","minecraft:strider","minecraft:axolotl","minecraft:frog","minecraft:camel","minecraft:sniffer","minecraft:armadillo","minecraft:parrot"];
-fn is_animal(kind:&str)->bool {!food_for(kind).is_empty()||ANIMALS.contains(&kind)}
+fn is_animal(kind:&str)->bool {food_tag(kind).is_some()||ANIMALS.contains(&kind)}
 /// 原版 hasAssaultWeapon：主手属性里有 attack_damage，工具与剑斧都算。
-fn has_weapon(host:&mut dyn ServerHost,maid:EntityRef)->bool {
+fn has_weapon(host:&mut dyn ServerHost,maid:EntityRef)->bool{
  main_hand(host,maid).is_some_and(|s|{
-  let id=s.item().id(host);
-  id.ends_with("_sword")||id.ends_with("_axe")||id.ends_with("_pickaxe")||id.ends_with("_shovel")||id.ends_with("_hoe")
-   ||id=="minecraft:trident"||id=="minecraft:mace"
+  ComponentId::new("minecraft:attribute_modifiers").is_some_and(|id|mainhand_attack_component(ItemResource::of(&s).value(host,&id).as_ref()))
  })
 }
 /// 女仆工作区内（这里取 8 格）存活动物数量，对应原版 isWithinRestriction 的计数。
@@ -60,7 +160,7 @@ pub fn count(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,home:Option<
 pub fn ready(host:&mut dyn ServerHost,maid:EntityRef,mode:usize)->bool {
  match mode {
   11=>main_hand(host,maid).is_some_and(|s|s.item().id(host)=="minecraft:shears"),
-  17=>inv::pack_has(host,maid.id(),"minecraft:bucket"),
+  17=>milk_plan(host,maid).is_some(),
   16|19=>true,
   _=>false
  }
@@ -77,26 +177,26 @@ pub fn eligible(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:En
  if !match mode {
   11=>matches!(kind.as_str(),"minecraft:sheep"|"minecraft:mooshroom"|"minecraft:snow_golem"|"minecraft:bogged"),
   17=>matches!(kind.as_str(),"minecraft:cow"|"minecraft:mooshroom"),
-  19=>!food_for(&kind).is_empty(),
+  19=>food_tag(&kind).is_some(),
   _=>false
  } {return false}
  let Some(l)=host.living(target)else{return false};
  if l.alive(host)!=Some(true){return false}
+ if mode==17{return l.baby(host)==Some(false)}
  let Some(nbt)=target.nbt(host)else{return false};
  let age=number(nbt.get(&"Age".into()));
- if mode!=11&&age!=0{return false}
  match mode {
   11=>shear_candidate(&kind,age,number(nbt.get(&"Sheared".into()))!=0||number(nbt.get(&"sheared".into()))!=0,number(nbt.get(&"Pumpkin".into()))!=0),
-  17=>true,
-  19=>number(nbt.get(&"InLove".into()))==0 && available_food(host,maid,&kind).is_some(),
+  17=>false, // adult check above
+  19=>breeding_ready(&nbt)&&available_food(host,maid,&kind).is_some(),
   _=>false
  }
 }
 pub fn find(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,mode:usize,home:Option<[f64;3]>)->Option<EntityRef>{
  if mode==19 {
-  // 数量到上限就不再找目标；只有逼近上限且手里有武器时才继续（转为击杀控量）。
+  // Feeding is the higher-priority source task below the cap; only otherwise cull.
   let n=count(host,level,maid,home);
-  if n>=FEED_MAX && !(n>=FEED_ATTACK && has_weapon(host,maid)) {return None}
+  if feed_action(n,has_weapon(host,maid)).is_none(){return None}
  }
  let at=maid.position(host)?;
  let near=level.entities_in(host,at.map(|x|x-8.),at.map(|x|x+8.))?;
@@ -131,25 +231,26 @@ pub fn act(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityR
    }
   }
   17=>{
-   let Some(key)=Identifier::parse_namespaced("minecraft:milk_bucket").and_then(|k|host.item_key(&k))else{return false};
-   let Some(_bucket)=inv::pack_take_one(host,maid.id(),"minecraft:bucket")else{return false};
-   let milk=ItemStack::of(key);
-   give(host,level,maid,at,milk);
-   target.play_sound(host,"minecraft:entity.cow.milk",0.8,1.);
+   let Some((before,after))=milk_plan(host,maid)else{return false};
+   if !commit_stock(host,maid,before,after){return false}
+   maid.play_sound(host,"minecraft:entity.cow.milk",1.,1.);
   }
   19=>{
-   // 原版 TaskFeedAnimal 优先级 6 的攻击分支：动物数量逼近上限、主手有武器时击杀成年可发情动物控量。
-   let n=count(host,level,maid,home);
-   if n>=FEED_ATTACK && has_weapon(host,maid) {
-    if super::melee::strike(host,level,maid,target).is_some(){maid.play_sound(host,"minecraft:entity.player.attack.strong",0.7,1.);return true} return false
+   let Some(action)=feed_action(count(host,level,maid,home),has_weapon(host,maid))else{return false};
+   if action==FeedAction::Cull{
+    if super::melee::strike(host,level,maid,target).is_some(){maid.play_sound(host,"minecraft:entity.player.attack.strong",0.7,1.);return true}return false
    }
-   if n>=FEED_MAX {return false}
    let Some(kind)=target.kind(host).map(|k|k.id(host))else{return false};
-   let Some(food)=available_food(host,maid,&kind)else{return false};
-   let Some(stack)=inv::pack_take_one(host,maid.id(),food)else{return false};
-   if !target.merge_nbt(host,[("InLove".into(),Tag::Int(600))].into()){
-    let _=inv::store_loot(host,maid,stack);return false
+   let Some((place,food))=available_food(host,maid,&kind)else{return false};
+   let Some(one)=take_food(host,maid,place,&food)else{return false};
+   // Native Animal NBT writes are authoritative and the source sets love
+   // without a player cause. Refund only if the native operation refused.
+   if !target.merge_nbt(host,[("InLove".into(),Tag::Int(600)),("LoveCause".into(),Tag::IntArray(vec![]))].into()){
+    return_owner_food(host,level,maid,at,place,one);return false
    }
+   // Readback guards the successful animation; an uncertain accepted write
+   // cannot be refunded, as that would permit free breeding.
+   if !target.nbt(host).is_some_and(|d|matches!(d.get(&"InLove".into()),Some(Tag::Int(n)) if *n>0)){return false}
    target.play_sound(host,"minecraft:entity.generic.eat",0.7,1.);
   }
   _=>return false
@@ -262,9 +363,9 @@ fn owner_food(host:&dyn Host,place:FoodPlace,stack:ItemStack,ctx:OwnerNeeds)->Op
  }.unwrap_or_else(||if matches!(name.as_str(),"minecraft:milk_bucket"|"minecraft:honey_bottle"){"minecraft:entity.generic.drink".into()}else{"minecraft:entity.generic.eat".into()});
  Some(OwnerFood{place,stack,priority,nutrition,saturation,plan,remainder,sound})
 }
-fn take_owner_food(host:&mut dyn ServerHost,maid:EntityRef,choice:&OwnerFood)->Option<ItemStack>{
- let before=&choice.stack;let mut one=before.clone();one.set_count(1).ok()?;
- match choice.place{
+fn take_food(host:&mut dyn ServerHost,maid:EntityRef,place:FoodPlace,before:&ItemStack)->Option<ItemStack>{
+ let mut one=before.clone();one.set_count(1).ok()?;
+ match place{
   FoodPlace::Hand(slot)=>{
    let living=host.living(maid)?;if living.equipment(host,slot).as_ref()!=Some(before){return None}
    let after=if before.count()>1{let mut s=before.clone();s.set_count(before.count()-1).ok()?;Some(s)}else{None};
@@ -326,7 +427,7 @@ pub fn feed_owner(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u
   if let Some(mob)=host.mob(maid){let _=mob.move_to(host,b,0.6);return true}return false
  }
  if let Some(mob)=host.mob(maid){mob.stop(host);}
- let Some(one)=take_owner_food(host,maid,&choice)else{return false};
+ let Some(one)=take_food(host,maid,choice.place,&choice.stack)else{return false};
  // A failed first transaction can be refunded. Once nutrition or a native
  // effect is actually attempted successfully, never refund a consumed item.
  let mut accepted=false;
@@ -383,4 +484,31 @@ pub fn feed_owner(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u
  assert!(shear_candidate("minecraft:bogged",0,false,false));
  assert!(!shear_candidate("minecraft:bogged",0,true,false));
  assert!(!shear_candidate("minecraft:cow",0,false,false));
+}
+
+#[test]fn milk_requires_space_and_prefers_bag_then_hands(){
+ let bucket=|v:&&str|*v=="bucket";
+ assert_eq!(milk_indices(&[Some(("bucket",1)),Some(("stone",64))],bucket),None);
+ assert_eq!(milk_indices(&[Some(("bucket",1)),None,Some(("bucket",1)),None],bucket),Some((0,0)));
+ assert_eq!(milk_indices(&[Some(("bucket",3)),None,Some(("bucket",1)),None],bucket),Some((0,1)));
+ assert_eq!(milk_indices(&[Some(("stone",64)),Some(("bucket",3)),None],bucket),Some((1,2)));
+ assert_eq!(milk_indices(&[Some(("stone",64)),None,Some(("bucket",1))],bucket),Some((2,1)));
+ assert_eq!(milk_indices(&[None,Some(("stone",64)),None],bucket),None);
+}
+#[test]fn animal_feed_priority_and_real_ready_nbt(){
+ assert_eq!(feed_action(48,true),Some(FeedAction::Feed));
+ assert_eq!(feed_action(49,true),Some(FeedAction::Feed));
+ assert_eq!(feed_action(50,true),Some(FeedAction::Cull));
+ assert_eq!(feed_action(50,false),None);
+ let nbt=|age,love|[("Age".into(),Tag::Int(age)),("InLove".into(),Tag::Int(love))].into();
+ assert!(breeding_ready(&nbt(0,0)));
+ assert!(!breeding_ready(&nbt(-1,0)));assert!(!breeding_ready(&nbt(200,0)));assert!(!breeding_ready(&nbt(0,600)));assert!(!breeding_ready(&Compound::new()));
+ assert_eq!(food_tag("minecraft:goat"),Some("minecraft:goat_food"));assert!(food_tag("minecraft:wolf").is_none());
+}
+#[test]fn animal_culling_checks_actual_mainhand_attack_component(){
+ let make=|attr:&str,slot:&str|Tag::List(vec![Tag::Compound([("type".into(),Tag::String(attr.into())),("slot".into(),Tag::String(slot.into()))].into())]);
+ assert!(mainhand_attack_component(Some(&make("minecraft:attack_damage","mainhand"))));
+ assert!(!mainhand_attack_component(Some(&make("minecraft:attack_damage","offhand"))));
+ assert!(!mainhand_attack_component(Some(&make("minecraft:armor","mainhand"))));
+ assert!(!mainhand_attack_component(None));
 }
