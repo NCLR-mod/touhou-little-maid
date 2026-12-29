@@ -111,7 +111,8 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let native_speed=l.map_or(0.,|s|s.walk_animation_speed).clamp(0.,1.);
     let (speed,phase)=motion.map_or((native_speed,l.map_or(0.,|s|s.walk_animation_pos)*0.67/std::f32::consts::TAU),
         |(speed,phase)|(speed.max(native_speed),phase));
-    let pose=if wait{Pose::Sitting}else{l.map_or(Pose::Standing,|s|s.pose)};
+    let fishing=super::fishing::visual(e.id);
+    let pose=if wait||fishing{Pose::Sitting}else{l.map_or(Pose::Standing,|s|s.pose)};
     let red=l.is_some_and(|v|v.has_red_overlay);
     let mut map=HISTORY.lock().unwrap_or_else(|e|e.into_inner());
     let h=map.get_or_insert_with(Vec::new);
@@ -144,9 +145,21 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         }
     }
     if pose!=Pose::Sleeping && death<=0. {
-        let aimed=if !wait{aim_pose(e.id)}else{None};
+        let aimed=if !wait&&!fishing{aim_pose(e.id)}else{None};
         let swing=attack_weight(e.id,e.partial);
-        if !wait && aimed.is_none() && swing>0. {
+        // Native bobber is cast by this maid. Preserve the original seated
+        // lower body and layer a compatible one-handed rod-holding pose.
+        if fishing{
+            for(i,b)in BONES.iter().enumerate(){
+                let dst=match b.name{
+                    "RightArm"=>Some([-35.-45.*swing, -12., 0.]),
+                    "RightForeArm"=>Some([-18.-12.*swing,0.,0.]),
+                    _=>None,
+                };
+                if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]=dst[k]-b.base[k];}}
+            }
+        }
+        if !wait && !fishing && aimed.is_none() && swing>0. {
             for (i,b) in BONES.iter().enumerate(){
                 match b.name {
                     "RightArm"=>{frame[i].rot[0]-=105.*swing;frame[i].rot[1]-=14.*swing;},

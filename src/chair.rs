@@ -54,16 +54,11 @@ pub fn manage_maid(h:&mut dyn ServerHost,maid:EntityRef,wait:bool,fish:bool){
   if v.kind(h).is_some_and(|k|k.id(h)==KIND)&&!wait&&!fish{let _=maid.stop_riding(h);}
   return
  }
- if !wait&&!fish{return}
+ if !wait{return}
  let (Some(a),Some(l))=(maid.position(h),maid.level(h))else{return};
  let Some(es)=l.entities_in(h,[a[0]-2.5,a[1]-1.,a[2]-2.5],[a[0]+2.5,a[1]+1.,a[2]+2.5])else{return};
  for e in es.into_iter().take(24){
   if e.kind(h).is_some_and(|k|k.id(h)==KIND)&&super::owner_id(h,e.id())==Some(owner)&&e.passengers(h).is_some_and(|p|p.is_empty()){
-   if fish {
-    let Some(q)=e.block_position(h)else{continue};let mut water=false;
-    for x in -2..=2{for z in -2..=2{water|=l.block(h,[q[0]+x,q[1]-1,q[2]+z]).is_some_and(|b|b.id(h)=="minecraft:water")||l.block(h,[q[0]+x,q[1],q[2]+z]).is_some_and(|b|b.id(h)=="minecraft:water");}}
-    if !water{continue}
-   }
    let _=maid.start_riding(h,e,true);break
   }
  }

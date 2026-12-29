@@ -4,7 +4,7 @@ use super::maid_inventory as inv;
 
 pub const MODES:[usize;18]=[8,9,10,12,13,14,15,18,20,11,16,17,19,21,22,23,24,25];
 pub fn supported(mode:usize)->bool { MODES.contains(&mode) }
-pub fn block_mode(mode:usize)->bool { matches!(mode,8|9|10|12|13|14|15|18|20|22) }
+pub fn block_mode(mode:usize)->bool { matches!(mode,8|9|10|12|13|14|15|18|20) }
 /// 解锁某工作模式所需的好感度等级（0~3，按 64/192/384 点划分）。
 pub fn required_level(mode:usize)->usize {match mode{
  0..=3=>0, // follow/stand/sit and basic melee remain available
@@ -317,16 +317,4 @@ pub fn reachable(host:&dyn Host,level:LevelRef,from:[f64;3],pos:[i32;3])->bool {
  let to=[pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5];
  level.clip(host,from,to,ClipBlock::Outline,ClipFluid::None)
   .is_some_and(|h|!h.world_border&&(h.miss||h.block==pos))
-}
-
-pub fn fish(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,pos:[i32;3])->bool {
- if !ready(host,maid,22)||!valid(host,level,pos,22){return false}
- let rod=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
- let at=[pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5];
- let Ok(Some(loot))=level.roll_loot(host,"minecraft:gameplay/fishing",at,rod.as_ref(),Some(maid))else{return false};
- for stack in loot {
-  if let Some(left)=inv::store_loot(host,maid,stack){let _=level.spawn_item(host,at[0],at[1]+1.,at[2],left,10);}
- }
- maid.play_sound(host,"minecraft:entity.fishing_bobber.retrieve",0.8,1.);
- true
 }

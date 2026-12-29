@@ -13,6 +13,7 @@ mod log;
 mod range;
 mod rockets;
 mod tridents;
+mod fishing;
 mod ranged_ai;
 mod maid_items;
 mod maid_schedule;
@@ -353,7 +354,6 @@ struct MaidPort {
     hurt_pause: Mutex<HashMap<u32,u8>>,
     work_targets: Mutex<HashMap<u32,[i32;3]>>,
     animal_targets: Mutex<HashMap<u32,EntityRef>>,
-    fishing_since: Mutex<HashMap<u32,i64>>,
 }
 
 #[mod_api::horizon_mod]
@@ -413,9 +413,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
@@ -449,6 +449,7 @@ impl Hooks for MaidPort {
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);
         rig::client_tick(host,&seen);
+        fishing::client_tick(host,&seen);
 
         if trace { log::crumb(host, &format!("T{n} rig")); }
         speech::client_tick(host,&seen);
@@ -526,6 +527,7 @@ impl Hooks for MaidPort {
     fn loot_table_load(&self,_:&dyn DataLoadContext,event:&mut LootTableLoadEvent<'_>){original_loot::modify(event);}
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         rockets::register(registrar);
+        fishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
@@ -598,6 +600,7 @@ impl Hooks for MaidPort {
             let _=(wait,stand);
             mob.set_no_ai(host, false);
             if entity.name(host).is_none() || entity.name(host).is_some_and(|n| matches!(n.as_str(),"村民"|"Villager"|"流浪商人"|"Wandering Trader"|"女仆"|"小女仆"|"Maid"|"Little Maid"|"entity.minecraft.villager"|"entity.minecraft.wandering_trader")) { let _=entity.set_custom_name(host,Some(Text::translate(MAID_NAME,vec![]))); }
+            fishing::join(host,entity);
             self.maids.lock().unwrap_or_else(|e|e.into_inner()).insert(id,(entity,event.dimension.to_owned()));
         }
         Flow::Continue
@@ -617,7 +620,7 @@ impl Hooks for MaidPort {
     }
 
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
-        range::leave(event);rockets::leave(event);tridents::leave(event);
+        range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
         if event.kind==MAID {
             ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
@@ -627,7 +630,6 @@ impl Hooks for MaidPort {
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
-            self.fishing_since.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             let close:Vec<_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|s.entity.id()==event.entity).map(|(u,s)|(*u,*s)).collect();
             for (u,s) in close { if host.menu(u,s.window).is_some(){host.close_menu(u);} self.menus.lock().unwrap_or_else(|e|e.into_inner()).remove(&u); }
@@ -636,12 +638,13 @@ impl Hooks for MaidPort {
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);
-        if ranged_ai::has_active(){
+        if ranged_ai::has_active()||fishing::has_active(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
             // Native charge clock runs at actual one-tick granularity. Only
             // existing ranged sessions, never a full-level scan here.
             ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
+            fishing::tick(host,event.level,&blocked);
         }
         if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
         let Some(dim)=event.level.dimension().id(host) else{return;};
@@ -727,6 +730,8 @@ impl Hooks for MaidPort {
             let Some(mob)=host.mob(entity) else{continue;};
             let wait=waiting(host,entity.id());let fish=maid_inventory::work_mode(host,entity.id())==22;
             let phase=maid_schedule::current(host,event.level,entity.id());
+            let fishing_active=fish&&phase==maid_schedule::Phase::Work&&!maid_inventory::standing(host,entity.id());
+            fishing::dismount_if_inactive(host,entity,fishing_active);
             chair::manage_maid(host,entity,wait,fish&&phase==maid_schedule::Phase::Work);
             let stationary=wait || maid_inventory::standing(host,entity.id());
             let hurt_hold={
@@ -759,6 +764,7 @@ impl Hooks for MaidPort {
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
 
+            if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
             if work==20 && maid_work::ready(host,entity,work) && entity.fire_ticks(host).is_some_and(|n|n>0) {let _=entity.extinguish_fire(host);}
             if work==16 {let _=maid_animals::feed_owner(host,entity,owner);}
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
@@ -798,22 +804,13 @@ impl Hooks for MaidPort {
                         let d=(at[0]-to[0]).powi(2)+(at[1]+0.8-to[1]).powi(2)+(at[2]-to[2]).powi(2);
                         if d<=6.25 && maid_work::reachable(host,event.level,[at[0],at[1]+1.3,at[2]],p) {
                             mob.stop(host);
-                            if work==22 {
-                                let mut timers=self.fishing_since.lock().unwrap_or_else(|e|e.into_inner());
-                                let start=*timers.entry(entity.id()).or_insert(time);
-                                if time==start {entity.play_sound(host,"minecraft:entity.fishing_bobber.throw",0.8,1.);}
-                                // 原版抛竿后要等鱼咬钩（100~600 tick 随机），不是立刻收竿。
-                                let wait=100+(entity.id() as i64*131).rem_euclid(500);
-                                if time-start>=wait {let _=maid_work::fish(host,event.level,entity,p);timers.insert(entity.id(),time);}
-                            } else if time%20==0 {let _=maid_work::harvest(host,event.level,entity,p,work);targets.remove(&entity.id());}
+                            if time%20==0 {let _=maid_work::harvest(host,event.level,entity,p,work);targets.remove(&entity.id());}
                         } else {
-                            if work==22 {self.fishing_since.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());}
                             mob.move_to(host,to,0.5);
                         }
                     }
                     continue;
                 }
-                if work==22 {self.fishing_since.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());}
                 targets.remove(&entity.id());
                 // 身边没活干就在工作区里走动巡逻，否则只会站在作物够不到的地方发呆。
                 if (time/40+entity.id() as i64).rem_euclid(2)==0 {
@@ -949,7 +946,7 @@ impl Hooks for MaidPort {
             if let Some(e)=host.entity(id) && mode>=3 {let _=maid_work::equip_for(host,e,mode);}
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
-            self.fishing_since.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
+            fishing::leave(host,id);
             if let Some(m)=host.mob(session.entity){m.stop(host);m.set_no_ai(host,false);}
             session.selected=None;
           } else if event.mode==2 && index==maid_inventory::FOLLOW && (3..=7).contains(&event.button) {
