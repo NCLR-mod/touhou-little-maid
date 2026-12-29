@@ -987,6 +987,11 @@ impl Hooks for MaidPort {
               }
             }
             session.selected=None;
+          } else if event.mode==1 {
+            if let Some(menu)=host.menu(event.uuid,event.window){
+              let _=maid_inventory::quick_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,index);
+            }
+            session.selected=None;
           } else if event.mode==0 && (0..=1).contains(&event.button) {
             match index {
               maid_inventory::FOLLOW|maid_inventory::STAND_SLOT|maid_inventory::SIT=>{

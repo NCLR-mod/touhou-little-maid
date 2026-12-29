@@ -1263,5 +1263,8 @@
   "item.touhou_little_maid.power_point": "Power Point",
   "item.touhou_little_maid.fairy_danmaku": "Danmaku",
   "nclr.touhou_little_maid.transfer_failed": "Transfer failed; no items moved. Select the item again.",
-  "nclr.touhou_little_maid.favor_gain": "Favorability: %s/384"
+  "nclr.touhou_little_maid.favor_gain": "Favorability: %s/384",
+  "nclr.touhou_little_maid.quick_transfer": "Quick",
+  "nclr.touhou_little_maid.quick_transfer_tip": "Toggle quick transfer. Tap an item in the maid local bag or your inventory; Shift-click works too. Use normal clicks for ender storage.",
+  "nclr.touhou_little_maid.quick_full": "No space in the destination inventory."
 }

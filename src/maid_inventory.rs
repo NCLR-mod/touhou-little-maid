@@ -354,6 +354,77 @@ fn deposit_count(source:u32,dest:u32,capacity:u32,right:bool)->Option<u32>{
   if let Some(n)=expect{assert_eq!(src-n+dst+n,src+dst);assert!(dst+n<=cap);}
  }
 }
+/// Original quickMoveStack-style inventory transfer: merge matching stacks
+/// first, then accessible empty storage. A single click performs a bounded
+/// server-side transaction instead of requiring a two-click selection.
+fn quick_plan(source:u32,slots:&[(Option<u32>,u32)])->Vec<(usize,u32)>{
+ let mut left=source;let mut plan=Vec::new();
+ for empty in [false,true]{for (i,(count,limit)) in slots.iter().enumerate(){
+  let Some(count)=count else{continue};if (*count==0)!=empty{continue}
+  let n=left.min(limit.saturating_sub(*count));if n>0{plan.push((i,n));left-=n}
+  if left==0{return plan}
+ }}plan
+}
+pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,index:usize)->bool{
+ let id=e.id();let Ok(mut data)=storage(host,id)else{return false};let before=data.clone();
+ let pack=peek(&data,PACK_INDEX);let cap=pack.as_ref().map_or(BASE_BAG,|s|capacity(host,s));
+ let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));let limit=bauble_limit(favor(host,id));
+ // Restrict this shortcut to the visible storage and actual player slots.
+ // Armor, hands, accessory and backpack equipment remain explicit actions.
+ let from_player=(54..90).contains(&index);
+ if !from_player&&!(6..42).contains(&index){return false}
+ let Some(src)=slot(menu,uuid,id,index,cap,ender,page,bag_page,limit,0)else{return false};
+ // The ender-chest setter cannot distinguish an unrepresentable item from
+ // an empty guest slot. Keep that special inventory on the explicit path;
+ // quick storage uses only the maid's actual local backpack cells.
+ if matches!(src,Slot::Ender(..)){return false}
+ let Some(stack)=read(host,&data,&src)else{return false};
+ let destinations:Vec<Slot>=if from_player{
+  bag_indices(local_capacity(host,&data)).map(Slot::Bag).collect()
+ }else{
+  // Original container transfers back into the player in reverse menu order.
+  (54..90).rev().filter_map(|i|slot(menu,uuid,id,i,cap,ender,page,bag_page,limit,0)).collect()
+ };
+ let previous:Vec<_>=destinations.iter().map(|s|read(host,&data,s)).collect();
+ let resource=ItemResource::of(&stack);
+ let slots:Vec<_>=destinations.iter().zip(&previous).map(|(s,old)|{
+  let n=match old{None=>Some(0),Some(v) if resource.matches(v)=>Some(v.count()),_=>None};(n,max_for(host,s,&stack))
+ }).collect();
+ let plan=quick_plan(stack.count(),&slots);let moved=plan.iter().map(|(_,n)|*n).sum::<u32>();
+ if moved==0{if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("quick_full"));}return false}
+ let remaining=with_count(&stack,stack.count()-moved);
+ let touches_local=matches!(src,Slot::Bag(_))||plan.iter().any(|(i,_)|matches!(destinations[*i],Slot::Bag(_)));
+ let result=host.transaction(|h,tx|{
+  if !storage_unchanged(&storage(h,id).map_err(|_|())?,&before){return Err(())}
+  if let Slot::Place(place)=&src{
+   if !same(&read(h,&data,&src),&Some(stack.clone())){return Err(())}
+   if ItemPlace::Strict(Box::new(place.clone())).extract(h,tx,&resource,moved)!=moved||!same(&read(h,&data,&src),&remaining){return Err(())}
+  }else{write(h,tx,&mut data,&src,&Some(stack.clone()),&remaining)?;}
+  for (i,n) in plan{
+   let old=&previous[i];let count=old.as_ref().map_or(0,ItemStack::count)+n;
+   let dest=with_count(&stack,count).ok_or(())?;
+   if !accepts(h,&destinations[i],&dest){return Err(())}
+   if let Slot::Place(place)=&destinations[i]{
+    // A direct replacement could erase an unrepresentable native item.
+    // Strict additive insertion refuses occupied incompatible native slots;
+    // validate the exact destination afterwards to reject redirection.
+    if !same(&read(h,&data,&destinations[i]),old){return Err(())}
+    if ItemPlace::Strict(Box::new(place.clone())).insert(h,tx,&resource,n)!=n||!same(&read(h,&data,&destinations[i]),&Some(dest)){return Err(())}
+   }else{write(h,tx,&mut data,&destinations[i],old,&Some(dest))?;}
+  }
+  if touches_local{BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;}
+  Ok::<(),()>(())
+ });
+ if result.is_err(){super::log::slog(host,&format!("maid quick transfer refused: source {index}"));if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("transfer_failed"));}return false}
+ true
+}
+#[test]fn quick_move_merges_then_fills_and_conserves(){
+ let slots=[(Some(0),64),(Some(61),64),(None,64),(Some(63),64),(Some(0),16)];
+ assert_eq!(quick_plan(70,&slots),vec![(1,3),(3,1),(0,64),(4,2)]);
+ let p=quick_plan(100,&[(Some(63),64),(None,64),(Some(0),16),(Some(64),64)]);assert_eq!(p,vec![(0,1),(2,16)]);
+ assert_eq!(quick_plan(1,&[(Some(64),64),(None,64)]),vec![]);assert_eq!(quick_plan(0,&slots),vec![]);
+ assert_eq!(quick_plan(3,&[(Some(0),1),(Some(0),1)]),vec![(0,1),(1,1)]);
+}
 /// Independent touch-friendly fallback: sneak-right-click a maid with an
 /// ordinary item to store it. All accepted counts are committed atomically.
 pub fn deposit_held(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{

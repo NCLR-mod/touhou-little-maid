@@ -1263,5 +1263,8 @@
   "item.touhou_little_maid.power_point": "P 点",
   "item.touhou_little_maid.fairy_danmaku": "弹幕",
   "nclr.touhou_little_maid.transfer_failed": "存取失败，物品未移动。请重新选择物品。",
-  "nclr.touhou_little_maid.favor_gain": "好感度：%s/384"
+  "nclr.touhou_little_maid.favor_gain": "好感度：%s/384",
+  "nclr.touhou_little_maid.quick_transfer": "快移",
+  "nclr.touhou_little_maid.quick_transfer_tip": "开启快捷存取，点击女仆本地背包或玩家物品栏直接转移；也可按住 Shift 点击。末影储物仍用普通点击。",
+  "nclr.touhou_little_maid.quick_full": "目标物品栏空间不足。"
 }
