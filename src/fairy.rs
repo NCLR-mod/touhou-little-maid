@@ -2,7 +2,6 @@
 use mod_api::*;
 use std::{collections::{HashMap,HashSet},sync::Mutex};
 pub const FAIRY:&str="touhou_little_maid:fairy";
-const BULLET:&str="touhou_little_maid:fairy_danmaku";
 pub static INITIAL:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"initial_soul_slab",default:||false,codec:Some(AttachmentCodec{encode:|v|Ok([("given".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"given".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:true,sync:false};
 fn kind(h:&dyn Host,e:EntityRef)->Option<String>{e.kind(h).map(|k|k.id(h))}
 fn sq(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
@@ -23,7 +22,7 @@ fn assign(h:&mut dyn ServerHost,e:EntityRef){
  if baby(n){if let Some(l)=h.living(e){let _=l.set_attribute_base(h,"minecraft:scale",0.75);}}
 }
 pub fn join(h:&mut dyn ServerHost,e:EntityRef){
- assign(h,e);
+ clear_attack(e.id());assign(h,e);
  if let Some(m)=h.mob(e){
   for g in m.goals(h).unwrap_or_default(){let _=m.remove_goal(h,g.id);}
   for g in m.target_goals(h).unwrap_or_default(){let _=m.remove_target_goal(h,g.id);}
@@ -56,19 +55,6 @@ fn candidate(h:&dyn ServerHost,l:LevelRef,p:[f64;3],time:i64)->Option<[f64;3]>{
  }
  None
 }
-fn shoot(h:&mut dyn ServerHost,e:EntityRef,t:EntityRef){
- let (Some(a),Some(b),Some(l),Ok(ty),Some(ammo))=(e.eye_position(h),t.eye_position(h),h.living(e),Identifier::parse(BULLET),super::maid_items::new_stack(h,"fairy_danmaku"))else{return};
- let d: [f64;3]=std::array::from_fn(|i|b[i]-a[i]);let yaw=(-d[0].atan2(d[2])).to_degrees() as f32;let pitch=(-d[1].atan2(d[0].hypot(d[2]))).to_degrees() as f32;
- let _=e.set_rotation(h,yaw,pitch);
- let fan=e.level(h).and_then(|level|level.with_random(h,|r|r.next_int_bound(10).ok()==Some(0))).unwrap_or(false);
- let factor=(1.-(d[0].hypot(d[2])/6.)).clamp(0.,1.) as f32;
- for angle in if fan{&[-15.,0.,15.][..]}else{&[0.][..]}{
-  let _=e.set_rotation(h,yaw+angle,pitch);
-  if let Some(projectile)=h.spawn_projectile_from_rotation(l,&ty,&ammo,0.,0.2*(factor+1.),0.2){let _=projectile.entity().set_no_gravity(h,true);}
- }
- let _=e.set_rotation(h,yaw,pitch);
- let _=e.play_sound(h,"minecraft:block.amethyst_block.hit",0.5,1.4);
-}
 pub fn tick(h:&mut dyn ServerHost,l:LevelRef){
  let Some(time)=l.game_time(h)else{return};if time%10!=0{return}
  if matches!(l.difficulty(h),None|Some("peaceful"|"minecraft:peaceful")){return}
@@ -95,16 +81,21 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef){
    let pace=if baby(variant(h,e.id())){0.228}else{0.19};
    if d>5.8||!line{let _=e.set_velocity(h,[(b[0]-pos[0])/d.max(1.)*pace,((b[1]+1.5-pos[1])*0.10).clamp(-0.13,0.13),(b[2]-pos[2])/d.max(1.)*pace]);}
    else if d<3.{let _=e.set_velocity(h,[(pos[0]-b[0])/d.max(1.)*0.13,0.03,(pos[2]-b[2])/d.max(1.)*0.13]);}
-   if line&&d<6.0{if attack_ready(e.id(),t.id(),time){shoot(h,e,t);}}else{clear_attack(e.id());}
+   if line&&d<6.0{
+    if let Some(uuid)=t.uuid(h){if attack_ready(e.id(),t.id(),uuid,time){super::fairy_danmaku::shoot(h,e,t);}}
+    else{clear_attack(e.id());}
+   }else{clear_attack(e.id());}
   }
  }
 }
 
 // Continuous close-range attack timer: sampled every ten ticks, and reset on
 // loss of line of sight/target. Never catch up by firing multiple times.
-static ATTACK:Mutex<Option<HashMap<u32,(u32,i64,u8)>>>=Mutex::new(None);
+static ATTACK:Mutex<Option<HashMap<u32,(u32,u128,i64,u8)>>>=Mutex::new(None);
+pub fn reset(){*ATTACK.lock().unwrap_or_else(|e|e.into_inner())=None;super::fairy_danmaku::reset();}
+pub fn leave(id:u32){clear_attack(id);}
 fn clear_attack(id:u32){if let Some(m)=ATTACK.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}}
-fn attack_ready(id:u32,target:u32,now:i64)->bool{let mut g=ATTACK.lock().unwrap_or_else(|e|e.into_inner());let m=g.get_or_insert_with(HashMap::new);if m.len()>=128{m.retain(|_,(_,t,_)|now-*t<=40);if m.len()>=128{m.clear();}}let c=m.entry(id).or_insert((target,now,0));if c.0!=target||now-c.1!=10{*c=(target,now,0);}else{c.1=now;c.2=c.2.saturating_add(10);}if c.2>=20{c.2=0;true}else{false}}
+fn attack_ready(id:u32,target:u32,uuid:u128,now:i64)->bool{let mut g=ATTACK.lock().unwrap_or_else(|e|e.into_inner());let m=g.get_or_insert_with(HashMap::new);if m.len()>=128{m.retain(|_,(_,_,t,_)|now>=*t&&now-*t<=40);if m.len()>=128{m.clear();}}let c=m.entry(id).or_insert((target,uuid,now,0));if c.0!=target||c.1!=uuid||now-c.2!=10{*c=(target,uuid,now,0);}else{c.2=now;c.3=c.3.saturating_add(10);}if c.3>=20{c.3=0;true}else{false}}
 const MODELS:[&str;3]=["body","wing_left","wing_right"];
 static MESH:Mutex<Option<HashMap<i32,[Option<ModelRef>;3]>>>=Mutex::new(None);
 static SEEN:Mutex<Option<HashSet<u32>>>=Mutex::new(None);
@@ -143,4 +134,4 @@ impl EntityRenderer for FairyRenderer{
  }
 }
 #[test]fn original_fairy_variants(){assert_eq!(models().len(),114);assert!(!baby(18));assert!(baby(19));assert_eq!(mesh_id(37,0),"touhou_little_maid:fairy/baby_18_body");}
-#[test]fn fairy_cadence_requires_continuous_range(){let id=901;clear_attack(id);assert!(!attack_ready(id,3,10));assert!(!attack_ready(id,3,20));assert!(attack_ready(id,3,30));assert!(!attack_ready(id,3,50));assert!(!attack_ready(id,4,60));clear_attack(id);}
+#[test]fn fairy_cadence_requires_continuous_range(){let id=901;clear_attack(id);assert!(!attack_ready(id,3,123,10));assert!(!attack_ready(id,3,123,20));assert!(attack_ready(id,3,123,30));assert!(!attack_ready(id,3,123,50));assert!(!attack_ready(id,4,124,60));assert!(!attack_ready(id,4,125,70));assert!(!attack_ready(id,4,125,80));assert!(attack_ready(id,4,125,90));clear_attack(id);}

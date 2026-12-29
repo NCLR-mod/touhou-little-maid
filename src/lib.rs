@@ -3,6 +3,7 @@ mod altar;
 mod altar_recipes;
 mod original_loot;
 mod fairy;
+mod fairy_danmaku;
 mod scarecrow;
 mod gift_box;
 mod shrine;
@@ -413,9 +414,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
@@ -471,7 +472,8 @@ impl Hooks for MaidPort {
         speech::render_stickers(host,event);
         altar::render_display(event);
     }
-    fn living_incoming_damage(&self,_host:&mut dyn LevelRandomHost,event:&mut LivingIncomingDamageEvent<'_>)->Flow {
+    fn living_incoming_damage(&self,host:&mut dyn LevelRandomHost,event:&mut LivingIncomingDamageEvent<'_>)->Flow {
+        if fairy_danmaku::incoming(host,event)==Flow::Cancel{return Flow::Cancel;}
         if event.kind!=MAID {return Flow::Continue;}
         let Ok(id)=u32::try_from(event.entity) else{return Flow::Continue;};
         // Explicit vanilla damage types. Unknown modded types remain unchanged.
@@ -561,7 +563,7 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
-        if range::join(host,event)||rockets::join(host,event)||tridents::join(host,event){return Flow::Cancel}
+        if fairy_danmaku::join(host,event)||range::join(host,event)||rockets::join(host,event)||tridents::join(host,event){return Flow::Cancel}
         let kind=event_kind(host,event.kind,event.entity.into());
         if kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
         if kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
@@ -620,7 +622,7 @@ impl Hooks for MaidPort {
     }
 
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
-        range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
+        fairy_danmaku::leave(event);if event.kind==fairy::FAIRY{fairy::leave(event.entity);}range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
         if event.kind==MAID {
             ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
@@ -635,8 +637,12 @@ impl Hooks for MaidPort {
             for (u,s) in close { if host.menu(u,s.window).is_some(){host.close_menu(u);} self.menus.lock().unwrap_or_else(|e|e.into_inner()).remove(&u); }
         }
     }
+    fn level_tick_pre(&self, side:HostSide<'_>, event:&mut LevelTickPreEvent){
+        if let HostSide::Server(host)=side{fairy_danmaku::maintain(host,event.level,false);}
+    }
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
+        fairy_danmaku::maintain(host,event.level,true);
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);
         if ranged_ai::has_active()||fishing::has_active(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
