@@ -70,19 +70,19 @@ fn rocket(h:&dyn ServerHost,e:EntityRef)->bool{
  h.living(e).and_then(|l|l.equipment(h,EquipmentSlot::OffHand)).is_some_and(|s|s.item().id(h)=="minecraft:firework_rocket")
 }
 pub fn fire(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3],targets:&[(EntityRef,[f64;3],f64)],fx:Option<ParticleKey>){
- // Danmaku/trident retain their existing work-scheduler cadence. Bow and
- // crossbow no longer use a globally synchronized modulo shot.
- let period=if m==6{20}else if m==7{30}else{return};
+ // Danmaku retains its work-scheduler cadence; trident, bow and crossbow
+ // now all use the per-maid timing controller.
+ let period=if m==6{20}else{return};
  if level.game_time(h).is_some_and(|t|t%period==0){let _=fire_now(h,level,e,m,from,targets,fx);}
 }
 pub(crate) fn fire_now(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,m:usize,from:[f64;3],targets:&[(EntityRef,[f64;3],f64)],fx:Option<ParticleKey>)->bool{
  let Some(l)=h.living(e)else{return false};
  if m==5&&rocket(h,e){return targets.first().is_some_and(|(target,_,_)|super::rockets::fire(h,level,e,*target))}
+ if m==7{return targets.first().is_some_and(|(target,_,_)|super::tridents::fire(h,level,e,*target))}
  let (damage,sound)=match m{
  4=>(5.,"minecraft:entity.skeleton.shoot"),
  5=>(8.,"minecraft:item.crossbow.shoot"),
  6=>(4.,"minecraft:entity.evoker.cast_spell"),
- 7=>(8.,"minecraft:item.trident.throw"),
  _=>return false
  };
  if m==4||m==5{
@@ -198,7 +198,7 @@ fn fire_arrow(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,target:EntityRef,
 }
 
 const MAID_BULLET:&str="touhou_little_maid:maid_danmaku";
-fn physical(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,t:EntityRef,m:usize,damage:f32)->Option<u32>{
+fn physical(h:&mut dyn ServerHost,_l:LevelRef,e:EntityRef,t:EntityRef,m:usize,_damage:f32)->Option<u32>{
  let (Some(a),Some(b),Some(living))=(e.eye_position(h),t.eye_position(h),h.living(e))else{return None};
  let dx=b[0]-a[0];let dz=b[2]-a[2];let dy=b[1]-a[1];let dist=dx.hypot(dz).max(0.1);
  if m==6{
@@ -208,19 +208,7 @@ fn physical(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,t:EntityRef,m:usize,dam
   if tag_shot(h,projectile){return Some(projectile.id())}
   let _=projectile.discard(h);return None
  }
- if m!=7{return None}
- let Some(owner)=e.uuid(h)else{return None};
- let vy=dy+dist*0.055;let len=(dx*dx+vy*vy+dz*dz).sqrt().max(0.1);let speed=if m==7{1.8}else{1.6};
- let vel=[dx*speed/len,vy*speed/len,dz*speed/len];
- let mut nbt=Compound::new();nbt.insert("Motion".into(),Tag::List(vel.into_iter().map(|v|Tag::Double(v.to_bits())).collect()));
- nbt.insert("pickup".into(),Tag::Byte(0));nbt.insert("damage".into(),Tag::Double((f64::from(damage)/speed).to_bits()));
- nbt.insert("Owner".into(),Tag::IntArray(vec![(owner>>96)as i32,(owner>>64)as i32,(owner>>32)as i32,owner as i32]));
- if m==7{if let Some(n)=living.equipment(h,EquipmentSlot::MainHand).and_then(|s|s.to_nbt(h)){nbt.insert("item".into(),Tag::Compound(n));}}
- nbt.insert("Tags".into(),Tag::List(vec![Tag::String(SHOT_TAG.into())]));
- let dim=l.dimension().id(h)?;
- let id=h.summon(&dim,"minecraft:trident",[a[0],a[1]-0.10,a[2]],nbt)?;
- let p=h.entity(id)?;
- if h.projectile(p).is_some_and(|p|p.set_owner(h,Some(e))&&p.set_pickup(h,ArrowPickup::Disallowed))&&p.set_velocity(h,vel)&&tag_shot(h,p){Some(id)}else{let _=p.discard(h);None}
+ None
 }
 pub fn impact(h:&mut dyn ServerHost,event:&ProjectileImpactEvent<'_>)->Flow{
  if !shot_kind(event.kind)||event.entity.is_none(){return Flow::Continue}

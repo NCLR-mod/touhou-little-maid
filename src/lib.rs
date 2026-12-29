@@ -12,6 +12,7 @@ mod skins;
 mod log;
 mod range;
 mod rockets;
+mod tridents;
 mod ranged_ai;
 mod maid_items;
 mod maid_schedule;
@@ -412,9 +413,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
@@ -558,7 +559,7 @@ impl Hooks for MaidPort {
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
-        if range::join(host,event)||rockets::join(host,event){return Flow::Cancel}
+        if range::join(host,event)||rockets::join(host,event)||tridents::join(host,event){return Flow::Cancel}
         let kind=event_kind(host,event.kind,event.entity.into());
         if kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
         if kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
@@ -616,7 +617,7 @@ impl Hooks for MaidPort {
     }
 
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
-        range::leave(event);rockets::leave(event);
+        range::leave(event);rockets::leave(event);tridents::leave(event);
         if event.kind==MAID {
             ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
@@ -634,7 +635,7 @@ impl Hooks for MaidPort {
     }
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
-        range::prune(host,event.level);rockets::tick(host,event.level);
+        range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);
         if ranged_ai::has_active(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
@@ -746,7 +747,7 @@ impl Hooks for MaidPort {
             // Explicit battle orders take precedence over a sleeping/leisure shift
             // when a hostile target is around; resume the shift after combat.
             let ranged=(4..=7).contains(&work);
-            if matches!(work,4|5){
+            if matches!(work,4|5|7){
                 if range::ready(host,entity,work)&&ranged_ai::engage(host,event.level,entity,owner,work){maid_schedule::wake(host,entity);continue;}
                 ranged_ai::cancel(host,entity);
             }else{
@@ -1010,8 +1011,8 @@ impl Hooks for MaidPort {
         let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
         let _=host.menu_set_items(event.uuid,event.window,items);
     }
-    fn hears_projectile_impacts(&self,_:&dyn Host,e:&mut HearsProjectileImpactsEvent){if range::hears()||rockets::hears()||ranged_ai::has_active(){e.hears=true;}}
-    fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{if rockets::impact(h,e)==Flow::Cancel{Flow::Cancel}else{range::impact(h,e)}}
+    fn hears_projectile_impacts(&self,_:&dyn Host,e:&mut HearsProjectileImpactsEvent){if range::hears()||rockets::hears()||tridents::hears()||ranged_ai::has_active(){e.hears=true;}}
+    fn projectile_impact(&self,h:&mut dyn ServerHost,e:&mut ProjectileImpactEvent<'_>)->Flow{if tridents::impact(e)==Flow::Cancel||rockets::impact(h,e)==Flow::Cancel{Flow::Cancel}else{range::impact(h,e)}}
     fn living_drops(&self,host:&mut dyn ServerHost,event:&mut LivingDropsEvent<'_>)->Flow{
         let kind=event_kind(host,event.kind,event.entity);
         if kind==MAID{tombstone::capture(host,event.entity,event.drops);}

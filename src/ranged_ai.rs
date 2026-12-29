@@ -15,7 +15,7 @@ const MAX_QUERIES_PER_LEVEL_TICK:u8=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Phase{Idle,Drawing{start:i64,end:i64},Charged{until:i64},Cooldown{until:i64,shot:bool}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]enum Step{Wait,Begin,Ready,Fire,Cancel}
-fn duration(mode:usize,quick:u32)->i64 { (if mode==4{20i64}else{25i64}-5*i64::from(quick.min(5))).max(1) }
+fn duration(mode:usize,quick:u32)->i64 { if mode==7{return 30} (if mode==4{20i64}else{25i64}-5*i64::from(quick.min(5))).max(1) }
 fn crossbow_delay(seed:u64)->i64 {20+((seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)>>32)%20)as i64}
 fn next_step(phase:Phase,mode:usize,now:i64,visible:bool,last_seen:i64)->Step{
  if now.saturating_sub(last_seen)>LOS_GRACE{return Step::Cancel}
@@ -30,7 +30,9 @@ fn next_step(phase:Phase,mode:usize,now:i64,visible:bool,last_seen:i64)->Step{
 fn aim_code(phase:Phase,now:i64)->u8{
  match phase{Phase::Drawing{start,end}=>{let total=(end-start).max(1);((now-start).clamp(0,total)*8/total+1)as u8},Phase::Charged{..}=>9,Phase::Cooldown{until,shot:true}if until>=now=>10,_=>0}
 }
-fn range_for(mode:usize,_rocket:bool)->f64{if mode==4{48.}else{64.}}
+fn range_for(mode:usize,_rocket:bool)->f64{if matches!(mode,4|7){48.}else{64.}}
+fn cooldown(mode:usize)->i64{match mode{7=>20,4=>2,_=>1}}
+fn pose_for(mode:usize,phase:Phase,now:i64)->u8{if mode==7&&matches!(phase,Phase::Cooldown{until,shot:true} if until.saturating_sub(now)<16){0}else{aim_code(phase,now)}}
 fn distance2(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
 fn visible(h:&dyn ServerHost,level:LevelRef,a:EntityRef,b:EntityRef)->bool{
  let(Some(a),Some(b))=(a.eye_position(h),b.eye_position(h))else{return false};
@@ -47,7 +49,7 @@ fn target_info(h:&dyn ServerHost,level:LevelRef,maid:EntityRef,t:EntityRef,range
 #[derive(Clone,Debug,PartialEq,Eq)]struct Weapon{item:String,quick:u32,rocket:bool,enchants:Vec<(String,u32)>}
 fn weapon(h:&dyn ServerHost,e:EntityRef,mode:usize)->Option<Weapon>{
  let l=h.living(e)?;let s=l.equipment(h,EquipmentSlot::MainHand)?;let item=s.item().id(h);
- if item!=if mode==4{"minecraft:bow"}else{"minecraft:crossbow"}{return None}
+ if item!=match mode{4=>"minecraft:bow",5=>"minecraft:crossbow",7=>"minecraft:trident",_=>return None}{return None}
  let mut enchants:Vec<_>=s.enchantments().into_iter().map(|(i,n)|(i.to_string(),n as u32)).collect();enchants.sort();
  let quick=enchants.iter().find(|(i,_)|i=="minecraft:quick_charge").map_or(0,|(_,v)|*v);
  let rocket=mode==5&&l.equipment(h,EquipmentSlot::OffHand).is_some_and(|s|s.item().id(h)=="minecraft:firework_rocket");
@@ -128,16 +130,17 @@ fn move_and_look(h:&mut dyn ServerHost,level:LevelRef,b:&mut Brain,now:i64,at:[f
  // unable to see, but never abandons the owner's assigned work area.
  let owner_near=h.player(b.owner).and_then(|p|{if p.level(h)==Some(level){p.entity().position(h)}else{None}});
  let origin=home.or(owner_near);let target_in_work=origin.is_none_or(|o|distance2(o,at)<=196.);
- let default_projectile_range=if b.mode==4{15.}else{8.};
+ let default_projectile_range=if b.mode==4{15.}else if b.mode==7{48.}else{8.};
+ let danger=b.mode==7&&crate::tridents::unsafe_channeling(h,level,b.maid,b.target);
  let owner_relative=origin.map(|o|distance2(o,at).sqrt()).unwrap_or(d);
- if !b.visible||(owner_relative>4.&&owner_relative<14.&&d>default_projectile_range*0.5) {
+ if !danger&&(!b.visible||(owner_relative>4.&&owner_relative<14.&&d>default_projectile_range*0.5)) {
    if target_in_work&&inv::home_allows(home,at){let _=m.move_to(h,at,0.6);}else{let _=m.stop(h);}return
  }
  if d>r{let _=m.stop(h);return}
  if now>=b.strafe_at{
-   let r=seed(b.maid.id(),now);if (r>>8)%10<3{b.clockwise=!b.clockwise}if (r>>19)%10<3{b.backwards=!b.backwards}b.strafe_at=now.saturating_add(20);
+   let r=seed(b.maid.id(),now);if (r>>8)%10<3{b.clockwise=!b.clockwise}if (r>>19)%10<3{b.backwards=!b.backwards}b.strafe_at=now.saturating_add(if b.mode==7{10}else{20});
  }
- if d>default_projectile_range*0.5{b.backwards=false}else if d<default_projectile_range*0.2{b.backwards=true}
+ if danger{b.backwards=true}else if d>default_projectile_range*0.5{b.backwards=false}else if d<default_projectile_range*0.2{b.backwards=true}
  if home.is_none()&&owner_near.is_some_and(|o|distance2(o,p)>=256.){let _=m.stop(h);return}
  let horizontal=dx.hypot(dz);if horizontal<0.05{let _=m.stop(h);return}
  let forward=if b.backwards{-0.65}else{0.65};let side=if b.clockwise{0.85}else{-0.85};
@@ -160,7 +163,7 @@ pub fn engage(h:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128,mod
   let attacker=h.living(maid).and_then(|l|l.last_attacker(h)).filter(|&e|target_info(h,level,maid,e,r).is_some()&&visible(h,level,maid,e)).map(|e|(e,true));
   let found=if attacker.is_some(){attacker}else if scheduled_scan(&dim,maid.id(),now){find_in(h,level,maid,&dim,r.min(16.),now).or_else(||if r>16.{find_in(h,level,maid,&dim,r,now)}else{None})}else{None};
   let Some((target,seen))=found else{return false};
-  brain=Some(Brain{maid,uuid,dim,owner,mode,weapon:w,target,phase:Phase::Idle,last_seen:now,visible:seen,last_tick:now,last_engage:now,pose:0,clockwise:maid.id()%2==0,backwards:false,strafe_at:now.saturating_add(20)});
+  brain=Some(Brain{maid,uuid,dim,owner,mode,weapon:w,target,phase:Phase::Idle,last_seen:now,visible:seen,last_tick:now,last_engage:now,pose:0,clockwise:maid.id()%2==0,backwards:false,strafe_at:now.saturating_add(if mode==7{10}else{20})});
  }
  let mut b=brain.unwrap();let Some((at,d))=target_info(h,level,maid,b.target,range_for(mode,b.weapon.rocket))else{cleanup(h,&mut b);return false};
  b.last_engage=now;b.visible=visible(h,level,maid,b.target);if b.visible{b.last_seen=now}
@@ -200,13 +203,14 @@ pub fn tick(h:&mut dyn ServerHost,level:LevelRef,blocked:&HashSet<u32>,fx:Option
    Step::Fire=>{
      // Recheck supplies and actual LOS/hostility right before the transaction.
      if inv::favor_level(inv::favor(h,id))<crate::maid_work::required_level(b.mode){cleanup(h,&mut b);continue}
+     if b.mode==7&&crate::tridents::unsafe_channeling(h,level,b.maid,b.target){pose(h,&mut b,9);lock().insert(id,b);continue}
      let origin=b.maid.position(h).unwrap_or(at);let ok=range::ready(h,b.maid,b.mode)&&visible(h,level,b.maid,b.target)&&range::fire_now(h,level,b.maid,b.mode,origin,&[(b.target,at,d)],fx);
-     b.phase=Phase::Cooldown{until:now.saturating_add(if ok{if b.mode==4{2}else{1}}else{10}),shot:ok};
+     b.phase=Phase::Cooldown{until:now.saturating_add(if ok{cooldown(b.mode)}else{10}),shot:ok};
      pose(h,&mut b,if ok{10}else{0});
      if let Some(w)=weapon(h,b.maid,b.mode){b.weapon=w}else{cleanup(h,&mut b);continue}
    }
   }
-  let code=aim_code(b.phase,now);pose(h,&mut b,code);lock().insert(id,b);
+  let code=pose_for(b.mode,b.phase,now);pose(h,&mut b,code);lock().insert(id,b);
  }
 }
 
@@ -217,4 +221,13 @@ pub fn tick(h:&mut dyn ServerHost,level:LevelRef,blocked:&HashSet<u32>,fx:Option
  #[test]fn fair_queue_does_not_starve_same_slice_maids(){let mut s=FairScan::default();let mut served=HashSet::new();for now in [10,20,30,40]{for id in 0..8{if claim_fair(&mut s,id,now){served.insert(id);}}}assert_eq!(served.len(),8);assert!(!claim_fair(&mut s,9,40));}
  #[test]fn query_budget_and_no_fake_release_on_refused_shot(){let mut budgets=HashMap::new();for _ in 0..MAX_QUERIES_PER_LEVEL_TICK{assert!(claim_in(&mut budgets,"A",20));}assert!(!claim_in(&mut budgets,"A",20));assert!(claim_in(&mut budgets,"B",20));assert!(claim_in(&mut budgets,"A",30));assert_eq!(aim_code(Phase::Cooldown{until:31,shot:false},30),0);assert_eq!(aim_code(Phase::Cooldown{until:31,shot:true},30),10);}
  #[test]fn per_maid_pose_and_range(){let p=Phase::Drawing{start:3,end:23};assert_eq!(aim_code(p,3),1);assert_eq!(aim_code(p,23),9);assert_eq!(aim_code(Phase::Charged{until:42},35),9);assert_eq!(aim_code(Phase::Idle,35),0);assert_eq!(range_for(4,false),48.);assert_eq!(range_for(5,false),64.);assert_eq!(range_for(5,true),64.);}
+}
+
+#[test]fn trident_uses_original_draw_cooldown_and_range(){
+ let p=Phase::Drawing{start:100,end:130};
+ assert_eq!(duration(7,5),30);assert_eq!(range_for(7,false),48.);assert_eq!(cooldown(7),20);
+ assert_eq!(next_step(p,7,129,true,129),Step::Wait);assert_eq!(next_step(p,7,130,true,130),Step::Fire);
+ assert_eq!(next_step(p,7,130,false,124),Step::Wait);assert_eq!(next_step(p,7,185,false,124),Step::Cancel);
+ let c=Phase::Cooldown{until:150,shot:true};assert_eq!(pose_for(7,c,130),10);assert_eq!(pose_for(7,c,135),0);
+ assert_eq!(next_step(c,7,149,true,149),Step::Wait);assert_eq!(next_step(c,7,150,true,150),Step::Begin);
 }

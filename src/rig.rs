@@ -18,7 +18,7 @@ static AIM_POSE:AttachmentType<i32>=AttachmentType{
 };
 static AIM:Mutex<Option<std::collections::HashMap<u32,(u8,u8)>>>=Mutex::new(None);
 pub fn aim(h:&mut dyn ServerHost,e:EntityRef,mode:u8,phase:u8){
- let val=if matches!(mode,4|5)&&phase>0{(i32::from(mode)<<8)|i32::from(phase.min(10))}else{0};let holder=Holder::Entity(e.id());
+ let val=if matches!(mode,4|5|7)&&phase>0{(i32::from(mode)<<8)|i32::from(phase.min(10))}else{0};let holder=Holder::Entity(e.id());
  if AIM_POSE.get_existing(h,holder).ok().flatten().unwrap_or(0)!=val{let _=AIM_POSE.set(h,holder,val);}
 }
 fn aim_pose(id:u32)->Option<(u8,u8)>{AIM.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
@@ -164,13 +164,22 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
             // Vanilla arm-posing convention adapted to Taisho's Arm/ForeArm
             // hierarchy, smoothly layered over the original locomotion clips.
             for(i,b)in BONES.iter().enumerate(){
-                let dst=match b.name{
+                let dst=if mode==7 {
+                    // One-handed raised trident, pull back while charging,
+                    // then a short forward throw; left arm follows locomotion.
+                    match b.name {
+                        "RightArm"=>Some([if phase==10{-102.+pitch.clamp(-45.,45.)}else{-92.-37.*progress+pitch.clamp(-45.,45.)},-12.+25.*progress,0.]),
+                        "RightForeArm"=>Some([if phase==10{-5.}else{-40.*progress},0.,0.]),
+                        "UpperBody"=>Some([0.,if phase==10{-8.}else{15.*progress},0.]),
+                        _=>None,
+                    }
+                }else{match b.name{
                     "RightArm"=>Some([(if cross{-76.}else{-90.})+pitch.clamp(-45.,45.)+recoil,(if cross{-30.}else{-12.})-yaw.clamp(-50.,50.)*0.3,0.]),
                     "LeftArm"=>Some([(if cross{-65.}else{-86.})+pitch.clamp(-45.,45.),(if cross{36.}else{32.})-yaw.clamp(-50.,50.)*0.3,0.]),
                     "RightForeArm"=>Some([(if cross{-24.}else{-8.})-14.*progress,0.,0.]),
                     "LeftForeArm"=>Some([(if cross{-35.}else{-15.})-26.*progress,0.,0.]),
                     _=>None,
-                };if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]+=(dst[k]-b.base[k]-frame[i].rot[k])*w;}}
+                }};if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]+=(dst[k]-b.base[k]-frame[i].rot[k])*w;}}
             }
         }
         for (i,b) in BONES.iter().enumerate(){
@@ -263,7 +272,7 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
         }
     }
     }
-    {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
+    {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5|7)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
     let mut motion=MOTION.lock().unwrap_or_else(|e|e.into_inner());
     let m=motion.get_or_insert_with(std::collections::HashMap::new);
     m.retain(|id,_|seen.contains(id));
