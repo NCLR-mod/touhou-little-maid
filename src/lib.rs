@@ -775,7 +775,7 @@ impl Hooks for MaidPort {
 
             if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
             if work==20 && maid_work::ready(host,entity,work) && entity.fire_ticks(host).is_some_and(|n|n>0) {let _=entity.extinguish_fire(host);}
-            if work==16 {let _=maid_animals::feed_owner(host,entity,owner);}
+            if work==16 && maid_animals::feed_owner(host,event.level,entity,owner,home){continue;}
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
             if work==24 {maid_cook::tick(host,event.level,entity.id(),10);}
             if work==25 {maid_brew::tick(host,event.level,entity.id(),10);}
