@@ -19,8 +19,14 @@ pub fn required_level(mode:usize)->usize {match mode{
  assert!(MODES.iter().all(|m|required_level(*m)>0));
 }
 
-#[derive(Clone,Copy)]
-pub struct Crop { pub replant:Option<&'static str> }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Job{Harvest,FarmPlant,CocoaPlant(&'static str),CanePlant}
+const HORIZONTAL:[([i32;3],&str);4]=[([0,0,-1],"north"),([0,0,1],"south"),([-1,0,0],"west"),([1,0,0],"east")];
+fn offset(p:[i32;3],d:[i32;3])->[i32;3]{std::array::from_fn(|i|p[i]+d[i])}
+fn center(p:[i32;3])->[f64;3]{p.map(|v|v as f64+0.5)}
+fn cocoa_face(mut support:impl FnMut([i32;3])->bool)->Option<&'static str>{HORIZONTAL.into_iter().find_map(|(d,f)|support(d).then_some(f))}
+fn cane_second(this:bool,below:bool,soil:bool)->bool{this&&below&&soil}
+
 
 /// 原版 TallGrassBlock / FlowerBlock / DoublePlantBlock 覆盖的方块。
 const GRASS:&[&str]=&[
@@ -41,150 +47,178 @@ fn attached_fruit(host:&dyn Host,level:LevelRef,pos:[i32;3],name:&str)->bool {
  [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]].into_iter().any(|d|block_is(host,level,[pos[0]+d[0],pos[1]+d[1],pos[2]+d[2]],stem))
 }
 
-// Identify mature plants and avoid breaking the base of a sugar cane column.
-fn crop(host:&dyn Host,level:LevelRef,pos:[i32;3],mode:usize)->Option<Crop> {
- let state=level.block_state(host,pos)?;
- let name=state.block().id(host);
- let age=||level.block_property(host,pos,"age").and_then(|s|s.parse::<u8>().ok());
- let replant=match (mode,name.as_str()) {
-  (8,"minecraft:farmland") if block_is(host,level,[pos[0],pos[1]+1,pos[2]],"minecraft:air")=>None,
-  (8,"minecraft:wheat") if age()?==7=>Some("minecraft:wheat_seeds"),
-  (8,"minecraft:carrots") if age()?==7=>Some("minecraft:carrot"),
-  (8,"minecraft:potatoes") if age()?==7=>Some("minecraft:potato"),
-  (8,"minecraft:beetroots") if age()?==3=>Some("minecraft:beetroot_seeds"),
-  (9,_) if attached_fruit(host,level,pos,&name)=>None,
-  (10,"minecraft:cocoa") if age()?>=2=>None,
-  // 原版收从下往上第二节（下方一节 + 再下方是土），上面那节会一起掉。
-  (12,"minecraft:sugar_cane")
-    if block_is(host,level,[pos[0],pos[1]-1,pos[2]],"minecraft:sugar_cane") => None,
-  (13,"minecraft:beehive"|"minecraft:bee_nest") if level.block_property(host,pos,"honey_level").as_deref()==Some("5")=>None,
-  (14,_) if GRASS.contains(&name.as_str())=>None,
-  (15,"minecraft:snow")=>None,
-  (20,"minecraft:fire"|"minecraft:soul_fire")=>None,
-  (22,"minecraft:water") if block_is(host,level,[pos[0],pos[1]+1,pos[2]],"minecraft:air")=>None,
-  (18,"minecraft:air") if level.brightness(host,LightLayer::Block,pos).is_some_and(|n|n<5)
-    && level.block_face_sturdy(host,[pos[0],pos[1]-1,pos[2]],BlockFace::Up,SupportType::Full)==Some(true)=>None,
-  _=>return None
- };
- Some(Crop{replant})
+// Use the merged original block/fluid tags rather than guessing soil IDs.
+fn in_tag(h:&dyn Host,l:LevelRef,p:[i32;3],tag:&str)->bool{
+ l.block(h,p).is_some_and(|b|h.block_in_tag(b,tag)==Some(true))
 }
-
-pub fn valid(host:&dyn Host,level:LevelRef,pos:[i32;3],mode:usize)->bool {
- crop(host,level,pos,mode).is_some()
+fn cane_soil(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{in_tag(h,l,p,"minecraft:dirt")||in_tag(h,l,p,"minecraft:sand")}
+fn cane_water(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
+ HORIZONTAL.into_iter().any(|(d,_)|{
+  let n=offset(p,d);block_is(h,l,n,"minecraft:frosted_ice")||
+  l.fluid_state(h,n).is_some_and(|f|h.fluid_in_tag(&f.fluid.id(h),"minecraft:water")==Some(true))
+ })
 }
-
+fn plant_space(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
+ if !l.is_loaded(h,p){return false}
+ let Some(s)=l.block_state(h,p)else{return false};
+ h.block_states().replaceable(s)==Some(true)&&
+ !matches!(s.block().id(h).as_str(),"minecraft:water"|"minecraft:lava")&&
+ l.fluid_state(h,p).is_none_or(|f|f.fluid.id(h)=="minecraft:empty")
+}
+fn mature(h:&dyn Host,l:LevelRef,p:[i32;3],mode:usize)->bool{
+ let Some(state)=l.block_state(h,p)else{return false};
+ let name=state.block().id(h);
+ let age=||l.block_property(h,p,"age").and_then(|s|s.parse::<u8>().ok());
+ match (mode,name.as_str()){
+  (8,"minecraft:wheat"|"minecraft:carrots"|"minecraft:potatoes")=>age()==Some(7),
+  (8,"minecraft:beetroots")=>age()==Some(3),
+  (9,_)=>attached_fruit(h,l,p,&name),
+  (10,"minecraft:cocoa")=>age().is_some_and(|a|a>=2),
+  (12,"minecraft:sugar_cane")=>cane_second(true,block_is(h,l,offset(p,[0,-1,0]),"minecraft:sugar_cane"),cane_soil(h,l,offset(p,[0,-2,0]))),
+  (13,"minecraft:beehive"|"minecraft:bee_nest")=>l.block_property(h,p,"honey_level").as_deref()==Some("5"),
+  (14,_)=>GRASS.contains(&name.as_str()),
+  (15,"minecraft:snow")=>true,
+  (20,"minecraft:fire"|"minecraft:soul_fire")=>true,
+  (18,"minecraft:air")=>l.brightness(h,LightLayer::Block,p).is_some_and(|n|n<5)&&l.block_face_sturdy(h,offset(p,[0,-1,0]),BlockFace::Up,SupportType::Full)==Some(true),
+  _=>false
+ }
+}
 const SEEDS:[(&str,&str);4]=[("minecraft:wheat_seeds","minecraft:wheat"),("minecraft:carrot","minecraft:carrots"),("minecraft:potato","minecraft:potatoes"),("minecraft:beetroot_seeds","minecraft:beetroots")];
-fn seed(host:&mut dyn ServerHost,maid:EntityRef)->Option<(&'static str,&'static str)> {
+fn seed(host:&mut dyn ServerHost,maid:EntityRef)->Option<(&'static str,&'static str)>{
  SEEDS.iter().copied().find(|(item,_)|inv::pack_has(host,maid.id(),item))
 }
-pub fn find(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,at:[f64;3],mode:usize)->Option<[i32;3]> {
- let can_plant=mode==8 && seed(host,maid).is_some();
- let base=[at[0].floor() as i32,at[1].floor() as i32,at[2].floor() as i32];
+fn can_seed(h:&mut dyn ServerHost,m:EntityRef,mode:usize)->bool{match mode{
+ 8=>seed(h,m).is_some(),10=>inv::pack_has(h,m.id(),"minecraft:cocoa_beans"),12=>inv::pack_has(h,m.id(),"minecraft:sugar_cane"),_=>false}}
+fn job(h:&dyn Host,l:LevelRef,p:[i32;3],mode:usize,plant:bool,home:Option<[f64;3]>)->Option<Job>{
+ if !l.is_loaded(h,p)||!inv::home_allows(home,center(p)){return None}
+ if mature(h,l,p,mode){return Some(Job::Harvest)}
+ if !plant{return None}
+ match mode{
+  8 if block_is(h,l,p,"minecraft:farmland")&&inv::home_allows(home,center(offset(p,[0,1,0])))&&plant_space(h,l,offset(p,[0,1,0]))=>Some(Job::FarmPlant),
+  10 if plant_space(h,l,p)=>cocoa_face(|d|in_tag(h,l,offset(p,d),"minecraft:jungle_logs")).map(Job::CocoaPlant),
+  12 if plant_space(h,l,p)&&cane_soil(h,l,offset(p,[0,-1,0]))&&cane_water(h,l,offset(p,[0,-1,0]))=>Some(Job::CanePlant),
+  _=>None
+ }
+}
+pub fn valid(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],mode:usize,home:Option<[f64;3]>)->bool{
+ let plant=can_seed(h,m,mode);job(h,l,p,mode,plant,home).is_some()
+}
+pub fn find(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,at:[f64;3],mode:usize,home:Option<[f64;3]>)->Option<[i32;3]>{
+ let plant=can_seed(h,m,mode);
+ let base=at.map(|v|v.floor() as i32);
  let mut best=None;let mut distance=f64::MAX;
- for dy in -2..=2 {for dx in -5..=5 {for dz in -5..=5 {
-  let p=[base[0]+dx,base[1]+dy,base[2]+dz];
-  let d=(p[0] as f64+0.5-at[0]).powi(2)+(p[1] as f64+0.5-at[1]).powi(2)+(p[2] as f64+0.5-at[2]).powi(2);
-  if mode==8 && !can_plant && level.block(host,p).is_some_and(|b|b.id(host)=="minecraft:farmland"){continue}
-  if d<distance && crop(host,level,p,mode).is_some(){best=Some(p);distance=d;}
+ for dy in -2..=2{for dx in -5..=5{for dz in -5..=5{
+  let p=offset(base,[dx,dy,dz]);let d=(0..3).map(|i|(center(p)[i]-at[i]).powi(2)).sum::<f64>();
+  if d<distance&&job(h,l,p,mode,plant,home).is_some(){best=Some(p);distance=d;}
  }}}
  best
 }
-
-pub fn harvest(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,pos:[i32;3],mode:usize)->bool {
- let Some(plant)=crop(host,level,pos,mode)else{return false};
- if mode==8 && level.block(host,pos).is_some_and(|b|b.id(host)=="minecraft:farmland") {
-  let Some((item,block))=seed(host,maid)else{return false};
-  let Some(key)=host.block_key(block)else{return false};
-  let Ok(state)=BlockState::of(&host.block_states(),key,&[])else{return false};
-  let Some(stack)=inv::pack_take_one(host,maid.id(),item)else{return false};
-  let above=[pos[0],pos[1]+1,pos[2]];
-  if level.set_block(host,above,state,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true){return true}
-  let _=inv::store_loot(host,maid,stack);return false
+fn store_or_drop(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],stack:ItemStack){
+ if let Some(s)=inv::store_loot(h,m,stack){let at=center(p);let _=l.spawn_item(h,at[0],at[1],at[2],s,10);}
+}
+fn plant(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],action:Job)->bool{
+ let (item,block,dest,facing)=match action{
+  Job::FarmPlant=>{let Some((i,b))=seed(h,m)else{return false};(i,b,offset(p,[0,1,0]),None)},
+  Job::CocoaPlant(face)=>("minecraft:cocoa_beans","minecraft:cocoa",p,Some(face)),
+  Job::CanePlant=>("minecraft:sugar_cane","minecraft:sugar_cane",p,None),
+  Job::Harvest=>return false
+ };
+ let Some(key)=h.block_key(block)else{return false};
+ let Ok(mut state)=BlockState::of(&h.block_states(),key,&[])else{return false};
+ if let Some(face)=facing{
+  let Ok(s)=state.with(&h.block_states(),"facing",face)else{return false};state=s;
  }
- if mode==8 {
+ if !plant_space(h,l,dest){return false}
+ let Some(paid)=inv::pack_take_one(h,m.id(),item)else{return false};
+ if l.set_block(h,dest,state,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true){
+  if facing.is_some(){m.play_sound(h,"minecraft:block.wood.place",0.8,0.8);}
+  return true
+ }
+ // No successful placement: recover the exact original item (including
+ // components), even if another hook filled the freed slot.
+ store_or_drop(h,l,m,dest,paid);false
+}
+fn is_shears(h:&dyn Host,s:&ItemStack)->bool{
+ let id=s.item().id(h);id=="minecraft:shears"||id.ends_with("_shears")
+}
+fn wear(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,tool:ItemStack){
+ if let Some(living)=h.living(m){
+  if living.equipment(h,EquipmentSlot::MainHand).as_ref()==Some(&tool){
+   if let Ok(next)=tool.hurt_and_break(h,l,1,None){
+    if next.as_ref()!=Some(&tool){let _=living.set_equipment(h,EquipmentSlot::MainHand,next);}
+   }
+  }
+ }
+}
+struct HoneyPlan{before:StackList<ItemResource>,bag:StackList<ItemResource>,tool:Option<ItemStack>,sound:&'static str}
+fn honey_plan(h:&mut dyn ServerHost,m:EntityRef)->Option<HoneyPlan>{
+ let data=inv::storage(h,m.id()).ok()?;
+ let tool=h.living(m).and_then(|l|l.equipment(h,EquipmentSlot::MainHand)).filter(|s|is_shears(h,s));
+ if let Some(tool)=tool{
+  if let Some(key)=Identifier::parse_namespaced("minecraft:honeycomb").and_then(|k|h.item_key(&k)){
+   let mut out=ItemStack::of(key);out.set_count(3).ok()?;
+   if let Some(bag)=inv::plan_local_exchange(h,&data,&out,None){return Some(HoneyPlan{before:data,bag,tool:Some(tool),sound:"minecraft:block.beehive.shear"})}
+  }
+ }
+ let key=Identifier::parse_namespaced("minecraft:honey_bottle").and_then(|k|h.item_key(&k))?;
+ let out=ItemStack::of(key);let bag=inv::plan_local_exchange(h,&data,&out,Some("minecraft:glass_bottle"))?;
+ Some(HoneyPlan{before:data,bag,tool:None,sound:"minecraft:item.bottle.fill"})
+}
+pub fn harvest(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,pos:[i32;3],mode:usize,home:Option<[f64;3]>)->bool{
+ let can_plant=can_seed(host,maid,mode);
+ let Some(action)=job(host,level,pos,mode,can_plant,home)else{return false};
+ if action!=Job::Harvest{return plant(host,level,maid,pos,action)}
+ if mode==8{
   let tool=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
   let hoe=tool.as_ref().is_some_and(|t|t.item().id(host).ends_with("_hoe"));
-  if hoe {
-   // 原版锄头即破坏模式：连根拔起，掉落全部进女仆背包。
-   let Ok(Some(drops))=level.destroy_block(host,pos,true,tool.as_ref(),true) else{return false};
-   for stack in drops {
-    let remaining=inv::store_loot(host,maid,stack);
-    if let Some(s)=remaining {let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,s,10);}
-   }
+  if hoe{
+   // Original generic maid destroy uses an empty loot tool.
+   let Ok(Some(drops))=level.destroy_block(host,pos,true,None,true)else{return false};
+   for stack in drops{store_or_drop(host,level,maid,pos,stack);}
+   // The next work scan plants from actual harvested seeds; never free seeds.
    return true
   }
-  // 原版普通收获：只取方块掉落物，作物本身留下并把 age 归 0。
-  let Ok(Some(drops))=level.block_drops(host,pos,tool.as_ref(),Some(maid)) else{return false};
-  if let Some(state)=level.block_state(host,pos) {
-   let meta=host.block_states();
-   if let Ok(young)=state.with(&meta,"age","0") {
-    let _=level.set_block(host,pos,young,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS);
-   }
-  }
-  for stack in drops {
-   let remaining=inv::store_loot(host,maid,stack);
-   if let Some(s)=remaining {let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,s,10);}
-  }
+  let Some(state)=level.block_state(host,pos)else{return false};
+  let Ok(young)=state.with(&host.block_states(),"age","0")else{return false};
+  let Ok(Some(drops))=level.block_drops(host,pos,tool.as_ref(),Some(maid))else{return false};
+  // Never grant rolled loot unless the same mature crop was reset successfully.
+  if level.block_state(host,pos)!=Some(state)||level.set_block(host,pos,young,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)!=Ok(true){return false}
+  for stack in drops{store_or_drop(host,level,maid,pos,stack);}
   maid.play_sound(host,"minecraft:block.crop.break",0.7,1.);
   return true
  }
- if mode==13 {
-  // 原版优先蜜脾（主手剪刀 3 个），否则用玻璃瓶收集蜂蜜。
-  let equipped=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
-  let shears=equipped.as_ref().is_some_and(|t|t.item().id(host).ends_with("_shears"));
-  let (item,count,sound)=if shears{
-   ("minecraft:honeycomb",3,"minecraft:block.beehive.shear")
-  }else{
-   ("minecraft:honey_bottle",1,"minecraft:item.bottle.fill")
-  };
-  let bottle=if shears{None}else{
-   let Some(b)=inv::pack_take_one(host,maid.id(),"minecraft:glass_bottle")else{return false};
-   Some(b)
-  };
+ if mode==13{
+  let Some(plan)=honey_plan(host,maid)else{return false};
   let Some(state)=level.block_state(host,pos)else{return false};
   let Ok(empty)=state.with(&host.block_states(),"honey_level","0")else{return false};
-  let Some(key)=Identifier::parse_namespaced(item).and_then(|k|host.item_key(&k))else{return false};
-  if level.set_block(host,pos,empty,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)!=Ok(true) {
-   if let Some(b)=bottle {let _=inv::store_loot(host,maid,b);}
+  if level.set_block(host,pos,empty,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)!=Ok(true){return false}
+  // One saved bag write represents both output and bottle debit. Terrain
+  // is not covered by SDK item transactions; compensate only if the hive
+  // still has precisely our reset state, not someone else's block.
+  if !inv::storage(host,maid.id()).is_ok_and(|now|inv::storage_unchanged(&now,&plan.before))
+    || inv::BAG.set(host,Holder::Entity(maid.id()),plan.bag).is_err(){
+   if level.block_state(host,pos)==Some(empty){let _=level.set_block(host,pos,state,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS);}
    return false
   }
-  {let mut out=ItemStack::of(key);let _=out.set_count(count);
-   if let Some(left)=inv::store_loot(host,maid,out) {
-    let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,left,10);
-   }}
-  if shears {
-   // 剪刀掉一点耐久，与原版一致。
-   if let Some(mut tool)=equipped {
-    let max=match ItemResource::of(&tool).value(host,&ComponentId::new("minecraft:max_damage").unwrap()){Some(Tag::Int(n))=>n.max(1) as u32,_=>238};
-    let damage=tool.damage().saturating_add(1);
-    if let Some(l)=host.living(maid) {
-     let next=if damage>=max{None}else{tool.set_damage(damage);Some(tool)};
-     let _=l.set_equipment(host,EquipmentSlot::MainHand,next);
-    }
-   }
-  }
-  maid.play_sound(host,sound,0.8,1.);
+  if let Some(tool)=plan.tool{wear(host,level,maid,tool);}
+  maid.play_sound(host,plan.sound,0.8,1.);
   return true
  }
- if mode==15 {
-  // 原版扫雪：持锹才掉雪球，空手只是清掉方块。
+ if mode==15{
   let tool=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
   let shovel=tool.as_ref().is_some_and(|t|t.item().id(host).ends_with("_shovel"));
-  let Ok(Some(drops))=level.destroy_block(host,pos,shovel,tool.as_ref(),shovel) else{return false};
-  for stack in drops {
-   let remaining=inv::store_loot(host,maid,stack);
-   if let Some(s)=remaining {let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,s,10);}
-  }
+  // Native loot needs the real shovel to provide the expected snowballs.
+  let Ok(Some(drops))=level.destroy_block(host,pos,shovel,tool.as_ref(),shovel)else{return false};
+  for stack in drops{store_or_drop(host,level,maid,pos,stack);}
+  if let Some(tool)=tool.filter(|_|shovel){wear(host,level,maid,tool);}
   return true
  }
- if mode==18 {
-  if !inv::pack_has(host,maid.id(),"minecraft:torch"){return false}
+ if mode==18{
   let Some(key)=host.block_key("minecraft:torch")else{return false};
   let Ok(torch)=BlockState::of(&host.block_states(),key,&[])else{return false};
   let Some(item)=inv::pack_take_one(host,maid.id(),"minecraft:torch")else{return false};
   if level.set_block(host,pos,torch,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true){return true}
-  let _=inv::store_loot(host,maid,item);
-  return false
+  store_or_drop(host,level,maid,pos,item);return false
  }
  if mode==20 {
   let equipped=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
@@ -208,51 +242,20 @@ pub fn harvest(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,pos:[i32;3
    Ok::<(),()>(())
   }).is_ok()
  }
- if mode==9 {
-  // 原版瓜类：主手带精准采集收西瓜时直接拿整块西瓜。
+ if mode==9{
   let tool=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
   let silk=tool.as_ref().is_some_and(|t|t.enchantments().iter().any(|(k,n)|k=="minecraft:silk_touch"&&*n>0));
-  let is_melon=level.block(host,pos).is_some_and(|b|b.id(host)=="minecraft:melon");
-  if silk && is_melon {
-   if !level.destroy_block(host,pos,false,tool.as_ref(),false).is_ok_and(|r|r.is_some()){return false}
-   if let Some(mut tool)=tool {
-    let max=match ItemResource::of(&tool).value(host,&ComponentId::new("minecraft:max_damage").unwrap()){Some(Tag::Int(n))=>n.max(1) as u32,_=>250};
-    let damage=tool.damage().saturating_add(1);
-    if let Some(l)=host.living(maid) {
-     let next=if damage>=max{None}else{tool.set_damage(damage);Some(tool)};
-     let _=l.set_equipment(host,EquipmentSlot::MainHand,next);
-    }
-   }
-   if let Some(key)=Identifier::parse_namespaced("minecraft:melon").and_then(|k|host.item_key(&k)) {
-    if let Some(left)=inv::store_loot(host,maid,ItemStack::of(key)) {
-     let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,left,10);
-    }
-   }
-   return true
+  if silk&&block_is(host,level,pos,"minecraft:melon"){
+   let Some(key)=Identifier::parse_namespaced("minecraft:melon").and_then(|k|host.item_key(&k))else{return false};
+   if !level.destroy_block(host,pos,false,None,false).is_ok_and(|r|r.is_some()){return false}
+   if let Some(tool)=tool{wear(host,level,maid,tool);}
+   store_or_drop(host,level,maid,pos,ItemStack::of(key));return true
   }
  }
- let state=level.block_state(host,pos);
- let young=if plant.replant.is_some() {
-  let Some(state)=state else{return false};
-  // Reset age while retaining orientation, especially for cocoa.
-  let meta=host.block_states();
-  let Ok(s)=state.with(&meta,"age","0")else{return false};Some(s)
- }else{None};
- let tool=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
- let Ok(Some(mut drops))=level.destroy_block(host,pos,true,tool.as_ref(),true)else{return false};
- if let (Some(seed),Some(young))=(plant.replant,young) {
-  if let Some(i)=drops.iter().position(|s|s.item().id(host)==seed) {
-   // Plant only when the harvested drops contain a seed.
-   if level.set_block(host,pos,young,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true) {
-    let n=drops[i].count();
-    if n<=1 {drops.remove(i);}else{let _=drops[i].set_count(n-1);}
-   }
-  }
- }
- for stack in drops {
-  let remaining=inv::store_loot(host,maid,stack);
-  if let Some(s)=remaining {let _=level.spawn_item(host,pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5,s,10);}
- }
+ // Original generic harvest uses empty-hand loot (special mode logic above).
+ let tool=if matches!(mode,9|10|12){None}else{host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand))};
+ let Ok(Some(drops))=level.destroy_block(host,pos,true,tool.as_ref(),true)else{return false};
+ for stack in drops{store_or_drop(host,level,maid,pos,stack);}
  true
 }
 
@@ -306,10 +309,7 @@ pub fn ready(host:&mut dyn ServerHost,maid:EntityRef,mode:usize)->bool {
  if mode==20{return host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand)).is_some_and(|s|s.item().id(host)=="touhou_little_maid:extinguisher")}
  if mode==22{return host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand)).is_some_and(|s|s.item().id(host)=="minecraft:fishing_rod")}
  if mode==18 {inv::pack_has(host,maid.id(),"minecraft:torch")}
- else if mode==13 {
-  host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand)).is_some_and(|s|s.item().id(host).ends_with("_shears"))
-   || inv::pack_has(host,maid.id(),"minecraft:glass_bottle")
- }
+ else if mode==13 {honey_plan(host,maid).is_some()}
  else {true}
 }
 /// Permit a ray that reaches the target block itself.
@@ -317,4 +317,18 @@ pub fn reachable(host:&dyn Host,level:LevelRef,from:[f64;3],pos:[i32;3])->bool {
  let to=[pos[0] as f64+0.5,pos[1] as f64+0.5,pos[2] as f64+0.5];
  level.clip(host,from,to,ClipBlock::Outline,ClipFluid::None)
   .is_some_and(|h|!h.world_border&&(h.miss||h.block==pos))
+}
+
+#[test]fn original_cocoa_facing_points_toward_support(){
+ for (offset,expected) in HORIZONTAL{
+  assert_eq!(cocoa_face(|d|d==offset),Some(expected));
+ }
+ assert_eq!(cocoa_face(|_|false),None);
+ assert_eq!(cocoa_face(|d|d==[0,1,0]),None);
+}
+#[test]fn original_cane_cut_must_be_second_segment(){
+ assert!(cane_second(true,true,true));
+ assert!(!cane_second(true,true,false)); // top segment of 3-high cane
+ assert!(!cane_second(true,false,true)); // base segment
+ assert!(!cane_second(false,true,true));
 }

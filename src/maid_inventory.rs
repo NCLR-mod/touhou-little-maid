@@ -851,31 +851,82 @@ pub static ATTACK:AttachmentType<bool>=AttachmentType{
 };
 pub fn attacking(host:&mut dyn ServerHost,id:u32)->bool{ATTACK.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(false)}
 
-/// Store harvested items in the equipped backpack, returning any overflow.
-pub fn store_loot(host:&mut dyn ServerHost,e:EntityRef,stack:ItemStack)->Option<ItemStack> {
- let Ok(mut data)=storage(host,e.id())else{return Some(stack)};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- if cap==0{return Some(stack)}
- let resource=ItemResource::of(&stack);
- let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
-  Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).min(64)
- };
- let mut left=stack.count();
- for i in bag_indices(cap) {
-  if let Some((r,n))=data.get_mut(i).and_then(Option::as_mut) {
-   if r.matches(&stack){let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;}
+/// The same exact-component, stack-limit-aware insertion plan is used by
+/// normal harvests and honey's original all-or-nothing capacity check.
+fn insert_local<R:Clone>(data:&mut Vec<Option<(R,u32)>>,cap:usize,resource:&R,count:u32,max:u32,compatible:impl Fn(&R)->bool)->u32{
+ let mut left=count;
+ for i in bag_indices(cap){
+  if let Some((r,n))=data.get_mut(i).and_then(Option::as_mut){
+   if compatible(r){let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;}
   }
   if left==0{break}
  }
- for i in bag_indices(cap) {
+ for i in bag_indices(cap){
   if left==0{break}
   if data.get(i).is_none_or(Option::is_none){
    if data.len()<=i{data.resize(i+1,None);}
    let take=left.min(max);data[i]=Some((resource.clone(),take));left-=take;
   }
  }
+ left
+}
+fn plan_exchange<R:Clone>(data:&[Option<(R,u32)>],cap:usize,resource:&R,count:u32,max:u32,compatible:impl Fn(&R)->bool,cost:Option<usize>)->Option<Vec<Option<(R,u32)>>>{
+ // Match original honey task: simulate output insertion BEFORE consuming a
+ // bottle. A full bag does not collect, even if the bottle could free a slot.
+ let mut next=data.to_vec();
+ if insert_local(&mut next,cap,resource,count,max,compatible)!=0{return None}
+ if let Some(i)=cost {
+  if !bag_indices(cap).any(|j|j==i){return None}
+  let (r,n)=next.get(i)?.as_ref()?.clone();
+  if n==0{return None}
+  next[i]=if n>1{Some((r,n-1))}else{None};
+ }
+ Some(next)
+}
+fn stack_limit(host:&dyn Host,stack:&ItemStack)->u32{
+ let resource=ItemResource::of(stack);
+ match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
+  Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).clamp(1,64)
+ }
+}
+pub fn storage_unchanged(a:&StackList<ItemResource>,b:&StackList<ItemResource>)->bool{
+ (0..a.len().max(b.len())).all(|i|match(a.get(i).and_then(Option::as_ref),b.get(i).and_then(Option::as_ref)){
+  (None,None)=>true,
+  (Some((ar,an)),Some((br,bn)))=>an==bn&&ar.matches(br.as_stack()),
+  _=>false
+ })
+}
+pub fn plan_local_exchange(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack,cost:Option<&str>)->Option<StackList<ItemResource>>{
+ let cap=local_capacity(host,data);
+ let cost=match cost{
+  Some(name)=>Some(bag_indices(cap).find(|&i|peek(data,i).is_some_and(|s|s.item().id(host)==name))?),
+  None=>None
+ };
+ let resource=ItemResource::of(stack);
+ plan_exchange(data,cap,&resource,stack.count(),stack_limit(host,stack),|r|r.matches(stack),cost)
+}
+/// Store harvested items in the equipped backpack, returning any overflow.
+pub fn store_loot(host:&mut dyn ServerHost,e:EntityRef,stack:ItemStack)->Option<ItemStack> {
+ let Ok(mut data)=storage(host,e.id())else{return Some(stack)};
+ let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
+ if cap==0{return Some(stack)}
+ let resource=ItemResource::of(&stack);
+ let left=insert_local(&mut data,cap,&resource,stack.count(),stack_limit(host,&stack),|r|r.matches(&stack));
+ if left==stack.count(){return Some(stack)}
  if BAG.set(host,Holder::Entity(e.id()),data).is_err(){return Some(stack)}
  with_count(&stack,left)
+}
+#[test]
+fn honey_exchange_refuses_full_bag_and_keeps_reserved_slots(){
+ let mut full=vec![Some(("stone",64));109];full[0]=Some(("glass",1));full[36]=Some(("pack",1));full[37]=Some(("bauble",1));
+ assert!(plan_exchange(&full,9,&"honey",1,16,|r|*r=="honey",Some(0)).is_none());
+ assert_eq!(full[0],Some(("glass",1)));
+ full[8]=Some(("honey",15));
+ let next=plan_exchange(&full,9,&"honey",1,16,|r|*r=="honey",Some(0)).unwrap();
+ assert_eq!(next[0],None);assert_eq!(next[8],Some(("honey",16)));assert_eq!(next[36],full[36]);assert_eq!(next[37],full[37]);
+ full[8]=Some(("comb",62));assert!(plan_exchange(&full,9,&"comb",3,64,|r|*r=="comb",None).is_none());assert_eq!(full[8],Some(("comb",62)));
+ full[100]=None;let next=plan_exchange(&full,45,&"comb",3,64,|r|*r=="comb",None).unwrap();
+ assert_eq!(next[8],Some(("comb",64)));assert_eq!(next[100],Some(("comb",1)));assert_eq!(next[36],full[36]);
 }
 
 pub static WORK:AttachmentType<i32>=AttachmentType{
