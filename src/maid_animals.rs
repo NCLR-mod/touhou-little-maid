@@ -17,11 +17,14 @@ fn food_for(kind:&str)->&'static [&'static str] {
   _=>&[]
  }
 }
-fn wool(color:i32)->&'static str {
- const COLORS:[&str;16]=["white","orange","magenta","light_blue","yellow","lime","pink","gray","light_gray","cyan","purple","blue","brown","green","red","black"];
- // The registry names are fixed, and no user input is interpolated.
- match COLORS.get(color as usize).copied().unwrap_or("white") {
- "orange"=>"minecraft:orange_wool","magenta"=>"minecraft:magenta_wool","light_blue"=>"minecraft:light_blue_wool","yellow"=>"minecraft:yellow_wool","lime"=>"minecraft:lime_wool","pink"=>"minecraft:pink_wool","gray"=>"minecraft:gray_wool","light_gray"=>"minecraft:light_gray_wool","cyan"=>"minecraft:cyan_wool","purple"=>"minecraft:purple_wool","blue"=>"minecraft:blue_wool","brown"=>"minecraft:brown_wool","green"=>"minecraft:green_wool","red"=>"minecraft:red_wool","black"=>"minecraft:black_wool",_=>"minecraft:white_wool"
+// Candidate filter only: the native Shearable operation is authoritative.
+fn shear_candidate(kind:&str,age:i32,sheared:bool,pumpkin:bool)->bool{
+ match kind{
+  "minecraft:sheep"=>age>=0&&!sheared,
+  "minecraft:mooshroom"=>age>=0,
+  "minecraft:snow_golem"=>pumpkin,
+  "minecraft:bogged"=>!sheared,
+  _=>false
  }
 }
 fn available_food(host:&mut dyn ServerHost,maid:EntityRef,kind:&str)->Option<&'static str>{
@@ -72,7 +75,7 @@ pub fn eligible(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:En
  if !inside_visible(host,level,maid,target,home){return false}
  let Some(kind)=target.kind(host).map(|k|k.id(host))else{return false};
  if !match mode {
-  11=>kind=="minecraft:sheep",
+  11=>matches!(kind.as_str(),"minecraft:sheep"|"minecraft:mooshroom"|"minecraft:snow_golem"|"minecraft:bogged"),
   17=>matches!(kind.as_str(),"minecraft:cow"|"minecraft:mooshroom"),
   19=>!food_for(&kind).is_empty(),
   _=>false
@@ -80,9 +83,10 @@ pub fn eligible(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:En
  let Some(l)=host.living(target)else{return false};
  if l.alive(host)!=Some(true){return false}
  let Some(nbt)=target.nbt(host)else{return false};
- if number(nbt.get(&"Age".into()))!=0{return false}
+ let age=number(nbt.get(&"Age".into()));
+ if mode!=11&&age!=0{return false}
  match mode {
-  11=>number(nbt.get(&"Sheared".into()))==0,
+  11=>shear_candidate(&kind,age,number(nbt.get(&"Sheared".into()))!=0||number(nbt.get(&"sheared".into()))!=0,number(nbt.get(&"Pumpkin".into()))!=0),
   17=>true,
   19=>number(nbt.get(&"InLove".into()))==0 && available_food(host,maid,&kind).is_some(),
   _=>false
@@ -113,21 +117,18 @@ pub fn act(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityR
  let Some(at)=target.position(host)else{return false};
  match mode {
   11=>{
-   let Some(nbt)=target.nbt(host)else{return false};
-   let color=number(nbt.get(&"Color".into()));
-   let Some(key)=Identifier::parse_namespaced(wool(color)).and_then(|k|host.item_key(&k))else{return false};
-   if !target.merge_nbt(host,[("Sheared".into(),Tag::Byte(1))].into()){return false}
-   let count=1+((target.id() as i64+level.game_time(host).unwrap_or(0)/20).rem_euclid(3) as u32);
-   {let mut wool=ItemStack::of(key);let _=wool.set_count(count);give(host,level,maid,at,wool);}
-   if let Some(l)=host.living(maid) {
-    if let Some(mut tool)=l.equipment(host,EquipmentSlot::MainHand) {
-     let max=match ItemResource::of(&tool).value(host,&ComponentId::new("minecraft:max_damage").unwrap()){Some(Tag::Int(n))=>n.max(1) as u32,_=>238};
-     let damage=tool.damage().saturating_add(1);
-     if damage>=max {let _=l.set_equipment(host,EquipmentSlot::MainHand,None);}
-     else {tool.set_damage(damage);let _=l.set_equipment(host,EquipmentSlot::MainHand,Some(tool));}
+   let Some(tool)=main_hand(host,maid).filter(|s|s.item().id(host)=="minecraft:shears")else{return false};
+   let Some(mob)=host.mob(target)else{return false};
+   // Actual vanilla shearing handles random drops, sound and state/conversion.
+   // Do not merge NBT or invent wool; native drops at the mob like the source.
+   if !mob.shear(host){return false}
+   if let Some(living)=host.living(maid){
+    if living.equipment(host,EquipmentSlot::MainHand).as_ref()==Some(&tool){
+     if let Ok(next)=tool.hurt_and_break(host,level,1,None){
+      if next.as_ref()!=Some(&tool){let _=living.set_equipment(host,EquipmentSlot::MainHand,next);}
+     }
     }
    }
-   maid.play_sound(host,"minecraft:entity.sheep.shear",0.8,1.);
   }
   17=>{
    let Some(key)=Identifier::parse_namespaced("minecraft:milk_bucket").and_then(|k|host.item_key(&k))else{return false};
@@ -166,4 +167,17 @@ pub fn feed_owner(host:&mut dyn ServerHost,maid:EntityRef,owner:u128)->bool {
  if !player.feed(host,n,sat){let _=inv::store_loot(host,maid,stack);return false}
  maid.play_sound(host,"minecraft:entity.generic.eat",0.8,1.);
  true
+}
+
+#[test]fn shear_candidates_match_native_species_and_age(){
+ assert!(shear_candidate("minecraft:sheep",120,false,false)); // adult breeding cooldown
+ assert!(!shear_candidate("minecraft:sheep",-1,false,false));
+ assert!(!shear_candidate("minecraft:sheep",0,true,false));
+ assert!(shear_candidate("minecraft:mooshroom",0,false,false));
+ assert!(!shear_candidate("minecraft:mooshroom",-1,false,false));
+ assert!(shear_candidate("minecraft:snow_golem",0,false,true));
+ assert!(!shear_candidate("minecraft:snow_golem",0,false,false));
+ assert!(shear_candidate("minecraft:bogged",0,false,false));
+ assert!(!shear_candidate("minecraft:bogged",0,true,false));
+ assert!(!shear_candidate("minecraft:cow",0,false,false));
 }

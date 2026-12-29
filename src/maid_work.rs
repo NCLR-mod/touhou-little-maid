@@ -65,7 +65,56 @@ fn plant_space(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
  !matches!(s.block().id(h).as_str(),"minecraft:water"|"minecraft:lava")&&
  l.fluid_state(h,p).is_none_or(|f|f.fluid.id(h)=="minecraft:empty")
 }
+// Original MaidTorchMoveTask uses maximum LOCAL raw brightness <9, not
+// only block light. Native sky darkening includes dimension/time/weather.
+fn torch_dark(block:Option<i32>,sky:Option<i32>,darken:Option<i32>)->bool{
+ let (Some(block),Some(sky),Some(darken))=(block,sky,darken)else{return false};
+ (0..=15).contains(&block)&&(0..=15).contains(&sky)&&(0..=15).contains(&darken)
+  && block.max((sky-darken).max(0))<9
+}
+fn torch_site(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
+ if !l.is_loaded(h,p){return false}
+ let below=offset(p,[0,-1,0]);
+ if !l.is_loaded(h,below){return false}
+ let Some(state)=l.block_state(h,p)else{return false};
+ if h.block_states().replaceable(state)!=Some(true)
+  || !l.fluid_state(h,p).is_some_and(|f|f.fluid.id(h)=="minecraft:empty")
+  || l.block_face_sturdy(h,below,BlockFace::Up,SupportType::Center)!=Some(true){return false}
+ torch_dark(l.brightness(h,LightLayer::Block,p),l.brightness(h,LightLayer::Sky,p),l.get_sky_darken(h))
+}
+const TORCH:&str="minecraft:torch";
+fn torch_hands(h:&dyn ServerHost,m:EntityRef)->Option<(EquipmentSlot,ItemStack)>{
+ let living=h.living(m)?;
+ [EquipmentSlot::MainHand,EquipmentSlot::OffHand].into_iter()
+  .find_map(|slot|living.equipment(h,slot).filter(|s|s.count()>0&&s.item().id(h)==TORCH).map(|s|(slot,s)))
+}
+fn torch_ready(h:&mut dyn ServerHost,m:EntityRef)->bool{
+ inv::pack_has(h,m.id(),TORCH)||torch_hands(h,m).is_some()
+}
+struct TorchDebit{one:ItemStack,hand:Option<(EquipmentSlot,ItemStack,Option<ItemStack>)>}
+fn take_torch(h:&mut dyn ServerHost,m:EntityRef)->Option<TorchDebit>{
+ // Original getAvailableInv(false): backpack first, then both hands.
+ if inv::pack_has(h,m.id(),TORCH){
+  return inv::pack_take_one(h,m.id(),TORCH).map(|one|TorchDebit{one,hand:None})
+ }
+ let (slot,before)=torch_hands(h,m)?;
+ let mut one=before.clone();one.set_count(1).ok()?;
+ let after=if before.count()==1{None}else{let mut stack=before.clone();stack.set_count(before.count()-1).ok()?;Some(stack)};
+ let living=h.living(m)?;
+ if living.equipment(h,slot).as_ref()!=Some(&before)||living.set_equipment(h,slot,after.clone())!=Ok(true){return None}
+ Some(TorchDebit{one,hand:Some((slot,before,after))})
+}
+fn refund_torch(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],debit:TorchDebit){
+ if let Some((slot,before,after))=debit.hand {
+  if let Some(living)=h.living(m){
+   if living.equipment(h,slot)==after&&living.set_equipment(h,slot,Some(before))==Ok(true){return}
+  }
+ }
+ // A failed placement may have filled the freed slot via another hook.
+ store_or_drop(h,l,m,p,debit.one);
+}
 fn mature(h:&dyn Host,l:LevelRef,p:[i32;3],mode:usize)->bool{
+ if mode==18{return torch_site(h,l,p)}
  let Some(state)=l.block_state(h,p)else{return false};
  let name=state.block().id(h);
  let age=||l.block_property(h,p,"age").and_then(|s|s.parse::<u8>().ok());
@@ -79,7 +128,6 @@ fn mature(h:&dyn Host,l:LevelRef,p:[i32;3],mode:usize)->bool{
   (14,_)=>GRASS.contains(&name.as_str()),
   (15,"minecraft:snow")=>true,
   (20,"minecraft:fire"|"minecraft:soul_fire")=>true,
-  (18,"minecraft:air")=>l.brightness(h,LightLayer::Block,p).is_some_and(|n|n<5)&&l.block_face_sturdy(h,offset(p,[0,-1,0]),BlockFace::Up,SupportType::Full)==Some(true),
   _=>false
  }
 }
@@ -214,11 +262,17 @@ pub fn harvest(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,pos:[i32;3
   return true
  }
  if mode==18{
-  let Some(key)=host.block_key("minecraft:torch")else{return false};
+  let Some(key)=host.block_key(TORCH)else{return false};
   let Ok(torch)=BlockState::of(&host.block_states(),key,&[])else{return false};
-  let Some(item)=inv::pack_take_one(host,maid.id(),"minecraft:torch")else{return false};
-  if level.set_block(host,pos,torch,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true){return true}
-  store_or_drop(host,level,maid,pos,item);return false
+  let Some(before)=level.block_state(host,pos)else{return false};
+  let Some(debit)=take_torch(host,maid)else{return false};
+  // Revalidate the original target after a real inventory withdrawal:
+  // another maid or hook may have lit or replaced this position.
+  if level.block_state(host,pos)==Some(before)&&torch_site(host,level,pos)
+   &&level.set_block(host,pos,torch,BlockUpdateFlags::NEIGHBORS|BlockUpdateFlags::CLIENTS)==Ok(true){
+    maid.play_sound(host,"minecraft:block.wood.place",1.,0.8);return true
+  }
+  refund_torch(host,level,maid,pos,debit);return false
  }
  if mode==20 {
   let equipped=host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand));
@@ -308,7 +362,7 @@ pub fn equip_for(host:&mut dyn ServerHost,maid:EntityRef,mode:usize)->bool {
 pub fn ready(host:&mut dyn ServerHost,maid:EntityRef,mode:usize)->bool {
  if mode==20{return host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand)).is_some_and(|s|s.item().id(host)=="touhou_little_maid:extinguisher")}
  if mode==22{return host.living(maid).and_then(|l|l.equipment(host,EquipmentSlot::MainHand)).is_some_and(|s|s.item().id(host)=="minecraft:fishing_rod")}
- if mode==18 {inv::pack_has(host,maid.id(),"minecraft:torch")}
+ if mode==18 {torch_ready(host,maid)}
  else if mode==13 {honey_plan(host,maid).is_some()}
  else {true}
 }
@@ -331,4 +385,13 @@ pub fn reachable(host:&dyn Host,level:LevelRef,from:[f64;3],pos:[i32;3])->bool {
  assert!(!cane_second(true,true,false)); // top segment of 3-high cane
  assert!(!cane_second(true,false,true)); // base segment
  assert!(!cane_second(false,true,true));
+}
+
+#[test]fn original_local_torch_brightness(){
+ assert!(!torch_dark(Some(0),Some(15),Some(0))); // daylight, no torch spam
+ assert!(torch_dark(Some(0),Some(15),Some(11))); // night, raw sky 4
+ assert!(torch_dark(Some(8),Some(0),Some(0)));
+ assert!(!torch_dark(Some(9),Some(0),Some(0)));
+ assert!(!torch_dark(Some(1),Some(8),None)); // unknown native light never place
+ assert!(!torch_dark(Some(1),Some(16),Some(0)));
 }

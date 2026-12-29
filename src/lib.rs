@@ -792,7 +792,7 @@ impl Hooks for MaidPort {
                         let d=(at[0]-to[0]).powi(2)+(at[1]-to[1]).powi(2)+(at[2]-to[2]).powi(2);
                         if d<4. && event.level.line_of_sight(host,[at[0],at[1]+1.3,at[2]],[to[0],to[1]+1.,to[2]])==Some(true) {
                             mob.stop(host);
-                            if time%20==0 {let _=maid_animals::act(host,event.level,entity,t,work,home);targets.remove(&entity.id());}
+                            if time%20==0 {if maid_animals::act(host,event.level,entity,t,work,home)&&work==11{rig::attack(host,entity);}targets.remove(&entity.id());}
                         } else {mob.move_to(host,to,0.5);}
                     }
                     continue;
@@ -811,7 +811,7 @@ impl Hooks for MaidPort {
                     let to=[p[0] as f64+0.5,p[1] as f64+0.5,p[2] as f64+0.5];
                     if let Some(at)=entity.position(host) {
                         let d=(at[0]-to[0]).powi(2)+(at[1]+0.8-to[1]).powi(2)+(at[2]-to[2]).powi(2);
-                        let reach=match work{9=>2.25,12=>4.0,_=>6.25};
+                        let reach=match work{9=>2.25,12|18=>4.0,_=>6.25};
                         if d<=reach && maid_work::reachable(host,event.level,[at[0],at[1]+1.3,at[2]],p) {
                             mob.stop(host);
                             if time%20==0 {if maid_work::harvest(host,event.level,entity,p,work,home){rig::attack(host,entity);}targets.remove(&entity.id());}
