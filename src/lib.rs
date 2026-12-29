@@ -16,6 +16,7 @@ mod rockets;
 mod tridents;
 mod fishing;
 mod ranged_ai;
+mod melee;
 mod maid_items;
 mod maid_schedule;
 mod maid_inventory;
@@ -414,9 +415,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
@@ -580,7 +581,7 @@ impl Hooks for MaidPort {
             && let Some(entity) = host.entity(id)
             && let Some(mob) = host.mob(entity)
         {
-            ranged_ai::join(host,entity);
+            melee::forget(entity.id());ranged_ai::join(host,entity);
             mob.set_persistence_required(host);
             let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
@@ -624,7 +625,7 @@ impl Hooks for MaidPort {
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
         fairy_danmaku::leave(event);if event.kind==fairy::FAIRY{fairy::leave(event.entity);}range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
         if event.kind==MAID {
-            ranged_ai::leave(host,event.entity);
+            melee::forget(event.entity);ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
@@ -644,11 +645,12 @@ impl Hooks for MaidPort {
         let HostSide::Server(host)=side else{return;};
         fairy_danmaku::maintain(host,event.level,true);
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);
-        if ranged_ai::has_active()||fishing::has_active(){
+        if ranged_ai::has_active()||fishing::has_active()||melee::has_active(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
             // Native charge clock runs at actual one-tick granularity. Only
             // existing ranged sessions, never a full-level scan here.
+            melee::tick(host,event.level,&blocked);
             ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
             fishing::tick(host,event.level,&blocked);
         }
@@ -681,7 +683,7 @@ impl Hooks for MaidPort {
             }
         }
         for entity in entities {
-            if host.entity(entity.id())!=Some(entity) { self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
+            if host.entity(entity.id())!=Some(entity) { melee::forget(entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
             if host.living(entity).and_then(|l|l.alive(host))!=Some(true){continue;}
             maid_oven::tick(host,event.level,entity.id(),10);
             maid_tank::tick(host,event.level,entity);
@@ -746,10 +748,10 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
             let Some(owner)=owner_id(host,entity.id()) else{ranged_ai::cancel(host,entity);continue;};
-            if active.values().any(|m|m.entity==entity) {ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            if active.values().any(|m|m.entity==entity) {melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
             let mut work=maid_inventory::work_mode(host,entity.id());
             let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
             if have<maid_work::required_level(work){
@@ -758,6 +760,7 @@ impl Hooks for MaidPort {
             // Explicit battle orders take precedence over a sleeping/leisure shift
             // when a hostile target is around; resume the shift after combat.
             let ranged=(4..=7).contains(&work);
+            if ranged||(!maid_inventory::attacking(host,entity.id())&&work!=23){melee::cancel(entity.id());}
             if matches!(work,4|5|7){
                 if range::ready(host,entity,work)&&ranged_ai::engage(host,event.level,entity,owner,work){maid_schedule::wake(host,entity);continue;}
                 ranged_ai::cancel(host,entity);
@@ -778,10 +781,10 @@ impl Hooks for MaidPort {
             if work==25 {maid_brew::tick(host,event.level,entity.id(),10);}
             if matches!(work,11|17|19) && maid_animals::ready(host,entity,work) {
                 let mut targets=self.animal_targets.lock().unwrap_or_else(|e|e.into_inner());
-                let mut target=targets.get(&entity.id()).copied().filter(|e|host.entity(e.id())==Some(*e)&&e.level(host)==entity.level(host)&&maid_animals::eligible(host,entity,*e,work));
+                let mut target=targets.get(&entity.id()).copied().filter(|e|host.entity(e.id())==Some(*e)&&e.level(host)==entity.level(host)&&maid_animals::eligible(host,event.level,entity,*e,work,home));
                 let time=event.level.game_time(host).unwrap_or(0);
                 if target.is_none() && (time/10+entity.id() as i64).rem_euclid(4)==0 {
-                    target=maid_animals::find(host,event.level,entity,work).filter(|e|e.position(host).is_some_and(|p|maid_inventory::home_allows(home,p)));
+                    target=maid_animals::find(host,event.level,entity,work,home);
                 }
                 if let Some(t)=target {
                     targets.insert(entity.id(),t);
@@ -789,7 +792,7 @@ impl Hooks for MaidPort {
                         let d=(at[0]-to[0]).powi(2)+(at[1]-to[1]).powi(2)+(at[2]-to[2]).powi(2);
                         if d<4. && event.level.line_of_sight(host,[at[0],at[1]+1.3,at[2]],[to[0],to[1]+1.,to[2]])==Some(true) {
                             mob.stop(host);
-                            if time%20==0 {let _=maid_animals::act(host,event.level,entity,t,work);targets.remove(&entity.id());}
+                            if time%20==0 {let _=maid_animals::act(host,event.level,entity,t,work,home);targets.remove(&entity.id());}
                         } else {mob.move_to(host,to,0.5);}
                     }
                     continue;
@@ -1182,7 +1185,7 @@ fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128
   range::fire(host,level,maid,work,pos,&shots,fx);
   return true
  }
- let Some((target,at,d))=best else{if let Some(m)=host.mob(maid){let _=m.set_target(host,None);}return false};
+ let Some((target,at,d))=best else{melee::cancel(maid.id());if let Some(m)=host.mob(maid){let _=m.set_target(host,None);}return false};
  // 原版 getMeleeAttackRangeSqr：实体触达 + 好感度加成（0/1/3/5 格）
  let reach=3.0+maid_inventory::favor_reach_of(host,maid);
  let reach_sqr=reach*reach;
@@ -1191,34 +1194,7 @@ fn combat_task(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u128
   let living_target=host.living(target);let _=m.look_at(host,at);let _=m.set_target(host,living_target);
   if d>reach_sqr||!visible{m.move_to(host,at,0.65);}else{m.stop(host);}
  }
- if d<=reach_sqr && visible && level.game_time(host).is_some_and(|t|t%20==0) {
-  rig::attack(host,maid);
-  // 伤害 = 好感基础 + 主手武器攻击力 + 附魔（原版女仆走 ATTACK_DAMAGE 属性与附魔两条路）
-  let enemy_kind=target.kind(host).map(|k|k.id(host)).unwrap_or_default();
-  let damage=maid_inventory::attack_damage_of(host,maid,&enemy_kind);
-  let _=target.hurt(host,"minecraft:mob_attack",damage,Some(maid),Some(maid));
-  // 横扫之刃：剑类 + sweeping 附魔，范围随好感度 1/2/3/4 格
-  if let Some(ratio)=sweeping_ratio(host,maid) {
-   let sweep=1.0+ratio*damage;
-   let r=maid_inventory::favor_sweep_of(host,maid);
-   let hw=0.4+r;let hh=(r/4.).max(0.25);
-   if let Some(list)=level.entities_in(host,[at[0]-hw,at[1]-0.9-hh,at[2]-hw],[at[0]+hw,at[1]+0.9+hh,at[2]+hw]) {
-    for other in list {
-     if other==maid||other==target{continue}
-     if host.player(owner).is_some_and(|p|p.entity()==other){continue}
-     let Some(kind)=other.kind(host)else{continue};
-     if kind.category(host)!=Some(MobCategory::Monster) && !hostile(&kind.id(host)){continue}
-     if host.living(other).and_then(|l|l.alive(host))!=Some(true){continue}
-     let _=other.hurt(host,"minecraft:mob_attack",sweep,Some(maid),Some(maid));
-    }
-   }
-   maid.play_sound(host,"minecraft:entity.player.attack.sweep",0.8,1.);
-   // 横扫的视觉：原版是 sweep_attack 粒子沿挥砍弧线飞出。
-   if let Some(key)=sweep_fx {
-    level.send_particles(host,&ParticleOptions::simple(key),None,[at[0],at[1]+1.,at[2]],[r.max(0.8),0.3,r.max(0.8)],0.05,14);
-   }
-  }
- }
+ melee::engage(host,level,maid,target,owner,work,sweep_fx);
  true
 }
 

@@ -42,14 +42,14 @@ fn has_weapon(host:&mut dyn ServerHost,maid:EntityRef)->bool {
  })
 }
 /// 女仆工作区内（这里取 8 格）存活动物数量，对应原版 isWithinRestriction 的计数。
-pub fn count(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef)->i64 {
+pub fn count(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,home:Option<[f64;3]>)->i64 {
  let Some(at)=maid.position(host)else{return 0};
  let Some(near)=level.entities_in(host,at.map(|x|x-8.),at.map(|x|x+8.))else{return 0};
  let mut n=0;
  for e in near {
-  if e==maid||e.level(host)!=maid.level(host){continue}
-  if !e.kind(host).is_some_and(|k|is_animal(&k.id(host))){continue}
+  if e==maid||!e.kind(host).is_some_and(|k|is_animal(&k.id(host))){continue}
   if !host.living(e).is_some_and(|l|l.alive(host)==Some(true)){continue}
+  if !inside_visible(host,level,maid,e,home){continue}
   n+=1;
  }
  n
@@ -62,7 +62,14 @@ pub fn ready(host:&mut dyn ServerHost,maid:EntityRef,mode:usize)->bool {
   _=>false
  }
 }
-pub fn eligible(host:&mut dyn ServerHost,maid:EntityRef,target:EntityRef,mode:usize)->bool {
+fn inside_visible(h:&dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityRef,home:Option<[f64;3]>)->bool{
+ if target==maid||target.level(h)!=Some(level)||maid.level(h)!=Some(level){return false}
+ let (Some(a),Some(b))=(maid.position(h),target.position(h))else{return false};
+ if !inv::home_allows(home,b)||(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>()>64.{return false}
+ super::combat_visible(h,level,maid,target)
+}
+pub fn eligible(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityRef,mode:usize,home:Option<[f64;3]>)->bool {
+ if !inside_visible(host,level,maid,target,home){return false}
  let Some(kind)=target.kind(host).map(|k|k.id(host))else{return false};
  if !match mode {
   11=>kind=="minecraft:sheep",
@@ -81,10 +88,10 @@ pub fn eligible(host:&mut dyn ServerHost,maid:EntityRef,target:EntityRef,mode:us
   _=>false
  }
 }
-pub fn find(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,mode:usize)->Option<EntityRef>{
+pub fn find(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,mode:usize,home:Option<[f64;3]>)->Option<EntityRef>{
  if mode==19 {
   // 数量到上限就不再找目标；只有逼近上限且手里有武器时才继续（转为击杀控量）。
-  let n=count(host,level,maid);
+  let n=count(host,level,maid,home);
   if n>=FEED_MAX && !(n>=FEED_ATTACK && has_weapon(host,maid)) {return None}
  }
  let at=maid.position(host)?;
@@ -94,15 +101,15 @@ pub fn find(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,mode:usize)->
   if e==maid{continue}
   let Some(p)=e.position(host)else{continue};
   let d=(p[0]-at[0]).powi(2)+(p[1]-at[1]).powi(2)+(p[2]-at[2]).powi(2);
-  if d<distance && eligible(host,maid,e,mode) {best=Some(e);distance=d;}
+  if d<distance && eligible(host,level,maid,e,mode,home) {best=Some(e);distance=d;}
  }
  best
 }
 fn give(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,at:[f64;3],stack:ItemStack) {
  if let Some(s)=inv::store_loot(host,maid,stack){let _=level.spawn_item(host,at[0],at[1]+0.5,at[2],s,10);}
 }
-pub fn act(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityRef,mode:usize)->bool {
- if !ready(host,maid,mode)||!eligible(host,maid,target,mode){return false}
+pub fn act(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityRef,mode:usize,home:Option<[f64;3]>)->bool {
+ if !ready(host,maid,mode)||!eligible(host,level,maid,target,mode,home){return false}
  let Some(at)=target.position(host)else{return false};
  match mode {
   11=>{
@@ -131,11 +138,9 @@ pub fn act(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,target:EntityR
   }
   19=>{
    // 原版 TaskFeedAnimal 优先级 6 的攻击分支：动物数量逼近上限、主手有武器时击杀成年可发情动物控量。
-   let n=count(host,level,maid);
+   let n=count(host,level,maid,home);
    if n>=FEED_ATTACK && has_weapon(host,maid) {
-    let _=target.hurt(host,"minecraft:mob_attack",3.0,Some(maid),Some(maid));
-    maid.play_sound(host,"minecraft:entity.player.attack.strong",0.7,1.);
-    return true
+    if super::melee::strike(host,level,maid,target).is_some(){maid.play_sound(host,"minecraft:entity.player.attack.strong",0.7,1.);return true} return false
    }
    if n>=FEED_MAX {return false}
    let Some(kind)=target.kind(host).map(|k|k.id(host))else{return false};
