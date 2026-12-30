@@ -22,6 +22,7 @@ mod maid_schedule;
 mod maid_follow;
 mod maid_panic;
 mod maid_swim;
+mod maid_recovery;
 mod maid_inventory;
 mod maid_screen;
 mod maid_work;
@@ -352,6 +353,7 @@ struct MaidMenu { window:i32, entity:EntityRef, page:usize, bag_page:usize, sele
 #[derive(Default)]
 struct MaidPort {
     heart: OnceLock<ParticleKey>,
+    heal_particle: OnceLock<ParticleKey>,
     trail: OnceLock<ParticleKey>,
     magic: OnceLock<ParticleKey>,
     sweep: OnceLock<ParticleKey>,
@@ -540,6 +542,7 @@ impl Hooks for MaidPort {
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
+        let _ = self.heal_particle.set(registrar.particle_key("minecraft:entity_effect"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
         for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {
             let key=registrar.item_key(&format!("touhou_little_maid:{name}"));
@@ -666,6 +669,7 @@ impl Hooks for MaidPort {
         let Some(now)=event.level.game_time(host)else{return;};
         let Some(dim)=event.level.dimension().id(host) else{return;};
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
+        maid_recovery::tick(host,event.level,&entities,self.heal_particle.get().copied());
         if now%10!=0{maid_swim::tick(host,event.level,&entities);return;}
         scarecrow::tick(host,event.level);
         fairy::tick(host,event.level);
@@ -708,13 +712,6 @@ impl Hooks for MaidPort {
                 if ate && maid_inventory::favor_apply(host,entity,"meal",1,3600) {
                     if let (Some(k),Some(p))=(self.heart.get().copied(),entity.position(host)) {
                         event.level.send_particles(host,&ParticleOptions::simple(k),None,[p[0],p[1]+1.2,p[2]],[0.25,0.2,0.25],0.,1);
-                    }
-                }
-                if time%40==0 && !ate {
-                    if let Some(l)=host.living(entity) {
-                        let hp=l.health(host).unwrap_or(0.);
-                        let max=l.max_health(host).unwrap_or(20.);
-                        if hp>0. && hp<max {let _=l.heal(host,1.);}
                     }
                 }
             }
