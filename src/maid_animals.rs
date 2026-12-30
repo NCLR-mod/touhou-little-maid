@@ -512,3 +512,159 @@ pub fn feed_owner(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u
  assert!(!mainhand_attack_component(Some(&make("minecraft:armor","mainhand"))));
  assert!(!mainhand_attack_component(None));
 }
+
+// Original MaidBreathAirTask (8a3ac5e9): below 100 air, hands before backpack,
+// real drinking duration. The official SDK has no potion registry effect list
+// or amphibious path finder: support only exact vanilla water-breathing potions.
+use std::collections::{HashMap,HashSet};
+use std::sync::{LazyLock,Mutex};
+struct BreathDrink{
+ maid:EntityRef,uuid:u128,owner:u128,level:LevelRef,hand:Hand,slot:EquipmentSlot,
+ stack:ItemStack,origin:FoodPlace,start:i64,end:i64,effect_ticks:i32,
+}
+static BREATH:LazyLock<Mutex<HashMap<u32,BreathDrink>>>=LazyLock::new(||Mutex::new(HashMap::new()));
+fn breath_lock()->std::sync::MutexGuard<'static,HashMap<u32,BreathDrink>>{BREATH.lock().unwrap_or_else(|e|e.into_inner())}
+pub fn breath_active(id:u32)->bool{breath_lock().contains_key(&id)}
+pub fn breath_any()->bool{!breath_lock().is_empty()}
+fn breathing_duration(value:&Tag)->Option<i32>{
+ let Tag::Compound(c)=value else{return None};
+ // An explicit custom effects list may coexist with a base potion. Do not
+ // silently discard custom effects or consume an unknown custom potion.
+ if let Some(v)=c.get(&"custom_effects".into()){
+  if !matches!(v,Tag::List(list) if list.is_empty()){return None}
+ }
+ match canonical_name(&tag_text(c.get(&"potion".into()))?).as_str(){
+  "minecraft:water_breathing"=>Some(3600),
+  "minecraft:long_water_breathing"=>Some(9600),
+  _=>None,
+ }
+}
+fn breath_potion(h:&dyn Host,s:&ItemStack)->Option<i32>{
+ if s.item().id(h)!="minecraft:potion"{return None}
+ let r=ItemResource::of(s);
+ for key in ["minecraft:consumable","minecraft:use_remainder"]{
+  if r.value(h,&ComponentId::new(key)?)!=h.item_default_component(s.item(),key){return None}
+ }
+ breathing_duration(&r.value(h,&ComponentId::new("minecraft:potion_contents")?)?)
+}
+fn protected_breath(h:&mut dyn ServerHost,e:EntityRef)->bool{
+ inv::has_bauble(h,e.id(),"touhou_little_maid:drown_protect_bauble")||
+ h.effect_key("minecraft:water_breathing").and_then(|k|h.living(e)?.effect(h,k)).is_some()
+}
+fn breath_identity(h:&mut dyn ServerHost,b:&BreathDrink)->bool{
+ h.entity(b.maid.id())==Some(b.maid)&&b.maid.uuid(h)==Some(b.uuid)&&b.maid.level(h)==Some(b.level)
+}
+fn exact_breath_hand(h:&dyn ServerHost,b:&BreathDrink)->bool{
+ h.living(b.maid).and_then(|l|l.equipment(h,b.slot)).as_ref()==Some(&b.stack)
+}
+fn stop_breath_pose(h:&mut dyn ServerHost,b:&BreathDrink){
+ if breath_identity(h,b)&&exact_breath_hand(h,b){
+  if let Some(l)=h.living(b.maid){if l.used_item_hand(h)==Some(b.hand){let _=l.release_using_item(h);}}
+ }
+}
+fn restore_breath_bag(h:&mut dyn ServerHost,b:&BreathDrink){
+ if !matches!(b.origin,FoodPlace::Bag(_))||!breath_identity(h,b)||!exact_breath_hand(h,b)||h.living(b.maid).and_then(|l|l.alive(h))!=Some(true){return}
+ let Some(at)=b.maid.position(h)else{return};
+ if let Some(one)=take_food(h,b.maid,FoodPlace::Hand(b.slot),&b.stack){return_owner_food(h,b.level,b.maid,at,b.origin,one);}
+}
+fn abort_breath(h:&mut dyn ServerHost,b:&BreathDrink){
+ stop_breath_pose(h,b);restore_breath_bag(h,b);
+}
+pub fn cancel_breath(h:&mut dyn ServerHost,id:u32){
+ let b=breath_lock().remove(&id);if let Some(b)=b{abort_breath(h,&b)}
+}
+pub fn reset_breath(){breath_lock().clear();}
+pub fn stop_all_breath(h:&mut dyn ServerHost){
+ let all:Vec<_>=breath_lock().drain().map(|(_,b)|b).collect();
+ for b in all{abort_breath(h,&b);}
+}
+fn valid_breath_clock(start:i64,end:i64,now:i64)->bool{
+ now>=start&&end>start&&now<=end.saturating_add(1)
+}
+/// Start an actual native item use. Never overwrite a held weapon; when both
+/// hands are occupied and neither is a potion, leave navigation rescue intact.
+pub fn start_breath(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
+ if breath_active(e.id()){return true}
+ if breath_lock().len()>=256||e.level(h)!=Some(l)||e.is_under_water(h)!=Some(true)||
+   e.air_supply(h).is_none_or(|n|n>=100)||protected_breath(h,e){return false}
+ let (Some(li),Some(uuid),Some(now),Some(at))=(h.living(e),e.uuid(h),l.game_time(h),e.position(h))else{return false};
+ if li.alive(h)!=Some(true)||li.is_sleeping(h)!=Some(false)||li.used_item_hand(h).is_some(){return false}
+ let hands=[(Hand::Main,EquipmentSlot::MainHand),(Hand::Off,EquipmentSlot::OffHand)];
+ let mut choice=None;let mut free=None;
+ for (hand,slot) in hands{
+  if let Some(stack)=li.equipment(h,slot){
+   if let Some(t)=breath_potion(h,&stack){choice=Some((hand,slot,stack,FoodPlace::Hand(slot),t));break}
+  }else if free.is_none(){free=Some((hand,slot));}
+ }
+ if choice.is_none(){
+  let Some((hand,slot))=free else{return false};
+  let Ok(data)=inv::storage(h,e.id())else{return false};
+  for index in inv::bag_indices(inv::local_capacity(h,&data)){
+   let Some(stack)=inv::peek(&data,index)else{continue};
+   if let Some(t)=breath_potion(h,&stack){choice=Some((hand,slot,stack,FoodPlace::Bag(index),t));break}
+  }
+ }
+ let Some((hand,slot,mut stack,origin,effect_ticks))=choice else{return false};
+ if matches!(origin,FoodPlace::Bag(_)){
+  if li.equipment(h,slot).is_some(){return false}
+  let Some(one)=take_food(h,e,origin,&stack)else{return false};
+  if li.set_equipment(h,slot,Some(one.clone()))!=Ok(true){
+   return_owner_food(h,l,e,at,origin,one);return false
+  }
+  stack=one;
+ }
+ let mut b=BreathDrink{maid:e,uuid,owner,level:l,hand,slot,stack,origin,start:now,end:now,effect_ticks};
+ let Some(_normal)=ItemResource::of(&b.stack).use_duration(h).filter(|n|(1..=200).contains(n))else{restore_breath_bag(h,&b);return false};
+ if !li.start_using_item(h,hand){restore_breath_bag(h,&b);return false}
+ // The use-start hook may change the native duration. Honor it, but reject
+ // unbounded or refused uses instead of giving an instant effect.
+ let Some(duration)=li.item_use_remaining(h).filter(|n|(1..=200).contains(n))else{
+  abort_breath(h,&b);return false
+ };
+ if li.used_item_hand(h)!=Some(hand)||!exact_breath_hand(h,&b){
+  abort_breath(h,&b);return false
+ }
+ b.end=now.saturating_add(i64::from(duration));
+ breath_lock().insert(e.id(),b);
+ true
+}
+pub fn breath_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>){
+ let Some(now)=l.game_time(h)else{return};
+ let ids:Vec<_>=breath_lock().iter().filter(|(_,b)|b.level==l).map(|(&id,_)|id).collect();
+ for id in ids{
+  let Some(b)=breath_lock().remove(&id)else{continue};
+  if !breath_identity(h,&b){continue}
+  let Some(li)=h.living(b.maid)else{continue};
+  if li.alive(h)!=Some(true)||crate::owner_id(h,id)!=Some(b.owner)||blocked.contains(&id)||
+      crate::waiting(h,id)||inv::standing(h,id)||li.is_sleeping(h)!=Some(false)||
+      b.maid.is_under_water(h)!=Some(true)||protected_breath(h,b.maid)||
+      !valid_breath_clock(b.start,b.end,now)||!exact_breath_hand(h,&b)||
+      li.used_item_hand(h)!=Some(b.hand){
+   abort_breath(h,&b);continue
+  }
+  if now<b.end{
+   if let Some(m)=h.mob(b.maid){m.stop(h);let _=m.set_target(h,None);}
+   breath_lock().insert(id,b);continue
+  }
+  let (Some(at),Some(effect),Some(bottle))=(b.maid.position(h),h.effect_key("minecraft:water_breathing"),
+      h.item_key(&Identifier::parse_namespaced("minecraft:glass_bottle").unwrap()))else{abort_breath(h,&b);continue};
+  stop_breath_pose(h,&b);
+  if li.used_item_hand(h).is_some(){abort_breath(h,&b);continue}
+  let Some(one)=take_food(h,b.maid,FoodPlace::Hand(b.slot),&b.stack)else{abort_breath(h,&b);continue};
+  if !li.add_effect(h,&ActiveEffect::new(effect,b.effect_ticks,0,false,true,true)){
+   return_owner_food(h,l,b.maid,at,b.origin,one);continue
+  }
+  return_owner_food(h,l,b.maid,at,b.origin,ItemStack::of(bottle));
+  b.maid.play_sound(h,"minecraft:entity.generic.drink",0.8,1.);
+ }
+}
+#[test]fn breathing_potions_are_exact_and_durations_are_original(){
+ let potion=|id:&str|Tag::Compound([("potion".into(),Tag::String(id.into()))].into());
+ assert_eq!(breathing_duration(&potion("minecraft:water_breathing")),Some(3600));
+ assert_eq!(breathing_duration(&potion("long_water_breathing")),Some(9600));
+ for s in ["minecraft:water","minecraft:strong_water_breathing","other:water_breathing","minecraft:healing"]{assert_eq!(breathing_duration(&potion(s)),None);}
+ let custom=Tag::Compound([("potion".into(),Tag::String("minecraft:water_breathing".into())),("custom_effects".into(),Tag::List(vec![Tag::Compound(Default::default())]))].into());
+ assert_eq!(breathing_duration(&custom),None);
+ assert!(valid_breath_clock(100,132,100));assert!(valid_breath_clock(100,132,132));
+ assert!(!valid_breath_clock(100,132,99));assert!(!valid_breath_clock(100,132,134));assert!(!valid_breath_clock(100,100,100));
+}
