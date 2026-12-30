@@ -4,6 +4,78 @@
 use mod_api::*;
 use std::{collections::HashMap,sync::Mutex};
 static FOLLOW:Mutex<Option<HashMap<u32,(u128,u128)>>>=Mutex::new(None);
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+struct RideLink{maid:u128,owner:u128,vehicle:u128,last_shared:i64}
+static RIDES:Mutex<Option<HashMap<u32,RideLink>>>=Mutex::new(None);
+fn capacity(kind:&str)->Option<usize>{
+ let name=kind.strip_prefix("minecraft:")?;
+ if name.contains("chest"){return None}
+ if name=="boat"||name.ends_with("_boat")||name=="bamboo_raft"{Some(2)}
+ else if name=="camel"||name=="camel_husk"{Some(2)}
+ else if name=="happy_ghast"{Some(4)}
+ else{None}
+}
+fn ride_link(id:u32)->Option<RideLink>{RIDES.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id)).copied()}
+pub fn forget_ride(id:u32){if let Some(m)=RIDES.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}}
+fn save_ride(id:u32,link:RideLink){let mut g=RIDES.lock().unwrap_or_else(|e|e.into_inner());let m=g.get_or_insert_with(HashMap::new);if m.len()>=256&&!m.contains_key(&id){m.clear();}m.insert(id,link);}
+fn in_range(a:[f64;3],b:[f64;3])->bool{
+ a.iter().chain(b.iter()).all(|n|n.is_finite())&&(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>()<9.
+}
+fn valid_dismount(link:RideLink,maid:u128,owner:u128,vehicle:u128,now:i64,near:bool)->bool{
+ link.maid==maid&&link.owner==owner&&link.vehicle==vehicle&&near&&now>=link.last_shared&&now.saturating_sub(link.last_shared)<60
+}
+/// Original MaidFollowOwnerVehicleTask: owner-controlled passenger vehicle,
+/// native non-forced admission, then a 60-tick dismount window. Only known
+/// vanilla multi-seat vehicles are considered and arbitrary chairs are never
+/// dismounted. This transient state cannot transfer ownership of a mount.
+pub fn vehicle_tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
+ let id=e.id();
+ if !super::maid_inventory::rideable(h,id)||!matches!(e.leash_holder(h),Some(LeashHolder::Unleashed))||
+    h.living(e).is_none_or(|v|v.is_sleeping(h)!=Some(false)){forget_ride(id);return false}
+ let (Some(maid),Some(mob),Some(now))=(e.uuid(h),h.mob(e),l.game_time(h))else{return false};
+ let Some(p)=h.player(owner).filter(|p|p.level(h)==Some(l)&&e.level(h)==Some(l)&&p.is_spectator(h)==Some(false)&&
+        h.living(p.entity()).is_some_and(|v|v.alive(h)==Some(true)))else{forget_ride(id);return false};
+ let own=p.entity();let current=e.vehicle(h);let owner_vehicle=own.vehicle(h);
+ if let Some(v)=owner_vehicle.filter(|v|v.level(h)==Some(l)&&v.controlling_passenger(h).map(|a|a.entity())==Some(own)){
+  let Some(cap)=v.kind(h).and_then(|k|capacity(&k.id(h)))else{forget_ride(id);return false};
+  let Some(vu)=v.uuid(h)else{return false};
+  let link=RideLink{maid,owner,vehicle:vu,last_shared:now};
+  if current==Some(v){save_ride(id,link);forget(id);mob.stop(h);return true}
+  if current.is_some()||e.is_passenger(h)!=Some(false){forget_ride(id);return false}
+  let Some(ps)=v.passengers(h)else{return false};
+  if !ps.contains(&own)||ps.len()>=cap{forget_ride(id);return false}
+  let (Some(at),Some(to))=(e.position(h),v.position(h))else{return false};
+  if !at.iter().chain(to.iter()).all(|n|n.is_finite()){return false}
+  if in_range(at,to){
+   // Recheck the real owner and seat before a normal native boarding attempt.
+   if v.controlling_passenger(h).map(|a|a.entity())==Some(own)&&v.passengers(h).is_some_and(|ps|ps.contains(&own)&&ps.len()<cap)&&
+         e.start_riding(h,v,false)&&e.vehicle(h)==Some(v){save_ride(id,link);forget(id);mob.stop(h);return true}
+   return false
+  }
+  // Preserve source movement speed and avoid forcing chunk loading.
+  mob.move_to(h,to,0.5);forget(id);true
+ }else{
+  let Some(v)=current else{forget_ride(id);return false};
+  let Some(link)=ride_link(id)else{return false};
+  let Some(vu)=v.uuid(h)else{forget_ride(id);return false};
+  if link.maid!=maid||link.owner!=owner||link.vehicle!=vu||v.level(h)!=Some(l)||now<link.last_shared||now.saturating_sub(link.last_shared)>=60{
+   forget_ride(id);return false
+  }
+  if owner_vehicle.is_some(){return true}
+  let near=e.position(h).zip(own.position(h)).is_some_and(|(a,b)|in_range(a,b));
+  if valid_dismount(link,maid,owner,vu,now,near)&&e.stop_riding(h){forget_ride(id);forget(id);mob.stop(h);}
+  true
+ }
+}
+#[test]fn source_vehicle_limits_and_scoped_dismount(){
+ assert_eq!(capacity("minecraft:oak_boat"),Some(2));assert_eq!(capacity("minecraft:bamboo_raft"),Some(2));
+ assert_eq!(capacity("minecraft:camel"),Some(2));assert_eq!(capacity("minecraft:happy_ghast"),Some(4));
+ for id in ["minecraft:oak_chest_boat","minecraft:minecart","minecraft:horse","touhou_little_maid:chair"]{assert_eq!(capacity(id),None)}
+ assert!(in_range([0.;3],[2.9,0.,0.]));assert!(!in_range([0.;3],[3.,0.,0.]));
+ let a=RideLink{maid:1,owner:2,vehicle:3,last_shared:100};
+ assert!(valid_dismount(a,1,2,3,159,true));assert!(!valid_dismount(a,1,2,3,160,true));
+ for (m,o,v,t,n) in [(2,2,3,110,true),(1,3,3,110,true),(1,2,4,110,true),(1,2,3,99,true),(1,2,3,110,false)]{assert!(!valid_dismount(a,m,o,v,t,n));}
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Action{Idle,Stop,Walk,Teleport}
 fn choose(d2:f64,following:bool,rescue:bool)->Action{

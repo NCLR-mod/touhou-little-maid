@@ -632,7 +632,7 @@ impl Hooks for MaidPort {
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
-            maid_schedule::forget(event.entity);maid_follow::forget(event.entity);
+            maid_schedule::forget(event.entity);maid_follow::forget(event.entity);maid_follow::forget_ride(event.entity);
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
@@ -781,12 +781,12 @@ impl Hooks for MaidPort {
             let follow_allowed=home.is_none()
                 && maid_inventory::HOME.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()))
                 && maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()));
-            if follow_allowed && maid_follow::tick(host,event.level,entity,owner){
+            if follow_allowed && (maid_follow::vehicle_tick(host,event.level,entity,owner)||maid_follow::tick(host,event.level,entity,owner)){
                 self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 continue;
             }
-            if !follow_allowed{maid_follow::forget(entity.id());}
+            if !follow_allowed{maid_follow::forget(entity.id());maid_follow::forget_ride(entity.id());}
             if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
             if work==20 && extinguishing::rescue(host,event.level,entity,owner,home){continue;}
             if work==16 && maid_animals::feed_owner(host,event.level,entity,owner,home){continue;}
@@ -909,6 +909,13 @@ impl Hooks for MaidPort {
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(5..=6).contains(&event.button){
             let n=maid_schedule::cycle(host,session.entity,event.button==6);
             if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("日程：{}",maid_schedule::name(n))));}
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==3 {
+            if let Some(enabled)=maid_inventory::toggle_rideable(host,id){
+              if !enabled{maid_follow::forget_ride(id);}
+              if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(if enabled{"跟随乘坐已开启"}else{"跟随乘坐已关闭"}));}
+            }
             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
           }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==2 {

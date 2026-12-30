@@ -76,6 +76,13 @@ pub static STAND:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_ma
 pub static HOME:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"home",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:false,sync:false};
 pub static PICKUP:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"pickup",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("pickup".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"pickup".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
 pub fn pickup(h:&mut dyn ServerHost,id:u32)->bool{PICKUP.get_existing(h,Holder::Entity(id)).ok().flatten().unwrap_or(true)}
+// Source MaidConfigManager: rideable defaults true, persisted per maid.
+pub static RIDEABLE:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"rideable",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("rideable".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"rideable".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
+pub fn rideable(h:&mut dyn ServerHost,id:u32)->bool{RIDEABLE.get_existing(h,Holder::Entity(id)).is_ok_and(|v|v.unwrap_or(true))}
+pub fn toggle_rideable(h:&mut dyn ServerHost,id:u32)->Option<bool>{
+ let n=!RIDEABLE.get_existing(h,Holder::Entity(id)).ok()?.unwrap_or(true);
+ RIDEABLE.set(h,Holder::Entity(id),n).ok()?;Some(n)
+}
 pub fn home(h:&mut dyn ServerHost,e:EntityRef)->Option<[f64;3]>{
  let d=HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten()?;
  if super::maid_items::str_tag(&d,"dimension")!=e.level(h).and_then(|l|l.dimension().id(h)){return None}
@@ -157,7 +164,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   data.insert("armor".into(),Tag::Int(sync_armor(host,e)));
   data.insert("bag_capacity".into(),Tag::Int(bag_capacity as i32));
   data.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(host,id)));
-  data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));
+  data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));data.insert("rideable".into(),Tag::Int(rideable(host,id) as i32));
   if work==21 {let (board,wins)=super::maid_board::snapshot(host,id);data.insert("board".into(),Tag::String(board.as_str().into()));data.insert("board_wins".into(),Tag::Int(wins));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
