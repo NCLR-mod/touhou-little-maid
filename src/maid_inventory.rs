@@ -556,7 +556,7 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
  let Some(stack)=place.stack(host)else{return false};
  let id=stack.item().id(host);
- if !matches!(id.as_str(),"touhou_little_maid:bookshelf"|"touhou_little_maid:computer"|"touhou_little_maid:keyboard"){return false}
+ if !matches!(id.as_str(),"touhou_little_maid:computer"|"touhou_little_maid:keyboard"){return false}
  let key=id.rsplit(':').next().unwrap_or("play");
  if !favor_apply(host,e,key,2,24000){return false}
  e.play_sound(host,match id.as_str(){

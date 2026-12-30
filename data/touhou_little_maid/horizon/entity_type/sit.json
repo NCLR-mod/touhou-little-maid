@@ -1,0 +1,23 @@
+{
+  "template": "minecraft:villager",
+  "width": 0.5,
+  "height": 0.1,
+  "shadow_radius": 0,
+  "passenger_attachments": [
+    [
+      0,
+      -0.25,
+      0
+    ]
+  ],
+  "attributes": {
+    "minecraft:max_health": 20
+  },
+  "sounds": {
+    "ambient": "none",
+    "hurt": "none",
+    "death": "none",
+    "step": "none"
+  },
+  "allowed_in_peaceful": true
+}
