@@ -19,6 +19,7 @@ mod ranged_ai;
 mod melee;
 mod maid_items;
 mod maid_schedule;
+mod maid_follow;
 mod maid_inventory;
 mod maid_screen;
 mod maid_work;
@@ -631,7 +632,7 @@ impl Hooks for MaidPort {
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
-            maid_schedule::forget(event.entity);
+            maid_schedule::forget(event.entity);maid_follow::forget(event.entity);
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
@@ -750,10 +751,10 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
             let Some(owner)=owner_id(host,entity.id()) else{ranged_ai::cancel(host,entity);continue;};
-            if active.values().any(|m|m.entity==entity) {melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            if active.values().any(|m|m.entity==entity) {maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
             let mut work=maid_inventory::work_mode(host,entity.id());
             let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
             if have<maid_work::required_level(work){
@@ -771,10 +772,21 @@ impl Hooks for MaidPort {
                 if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
                     combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_schedule::wake(host,entity);continue;}
             }
-            if maid_schedule::tick(host,event.level,entity){continue;}
+            if maid_schedule::tick(host,event.level,entity){maid_follow::forget(entity.id());continue;}
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
 
+            // Follow-owner is a core behavior, ahead of acquisition of a new work target.
+            // An existing explicit home (even in another dimension) must not follow.
+            let follow_allowed=home.is_none()
+                && maid_inventory::HOME.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()))
+                && maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()));
+            if follow_allowed && maid_follow::tick(host,event.level,entity,owner){
+                self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
+                self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
+                continue;
+            }
+            if !follow_allowed{maid_follow::forget(entity.id());}
             if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
             if work==20 && extinguishing::rescue(host,event.level,entity,owner,home){continue;}
             if work==16 && maid_animals::feed_owner(host,event.level,entity,owner,home){continue;}
@@ -844,16 +856,9 @@ impl Hooks for MaidPort {
             }
             if maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).ok().flatten().is_some_and(|d|maid_items::str_tag(&d,"dimension")==event.level.dimension().id(host)){mob.stop(host);continue;}
             if home.is_some(){if !maid_work::block_mode(work){mob.stop(host);}continue;}
-            let Some(player)=host.player(owner) else{continue;};
-            if player.level(host)!=entity.level(host){continue;}
-            let (Some(at),Some(to))=(entity.position(host),player.entity().position(host))else{continue;};
-            let dist=(at[0]-to[0]).powi(2)+(at[1]-to[1]).powi(2)+(at[2]-to[2]).powi(2);
-            if dist<=4. {mob.stop(host);}
-            else if dist>9. && dist<144. {mob.move_to(host,to,0.5);}
-            else if dist>=144. {
-                let t=to.map(|v|v.floor() as i32);
-                for (dx,dz) in [(2,0),(-2,0),(0,2),(0,-2),(3,3)]{let p=[t[0]+dx,t[1],t[2]+dz];if event.level.is_loaded(host,p)&&event.level.block_face_sturdy(host,[p[0],p[1]-1,p[2]],BlockFace::Up,SupportType::Full)==Some(true)&&(0..2).all(|dy|event.level.block(host,[p[0],p[1]+dy,p[2]]).is_some_and(|b|b.id(host)=="minecraft:air")){let _=entity.teleport_to(host,[p[0]as f64+0.5,p[1]as f64,p[2]as f64+0.5],None);let _=entity.reset_fall_distance(host);break}}
-            }
+            // No competing tail movement: the core owner-follow controller already
+            // owns chase/teleport, and idle/work navigation can keep its own target.
+
         }
     }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent) {
