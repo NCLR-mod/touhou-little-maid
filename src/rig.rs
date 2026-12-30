@@ -1,5 +1,6 @@
 // Skeletal animation playback of the supplied Taisho Blockbench asset.
 use mod_api::*;
+use super::maid_joy::{Joy,JoyVisual};
 use std::sync::{Arc,Mutex};
 use std::sync::atomic::{AtomicU32,Ordering};
 
@@ -44,6 +45,12 @@ struct Bone { name:&'static str, offset:[f32;3], base:[f32;3],mesh:i32,end:usize
 struct Key { t:f32,pre:[f32;3],post:[f32;3],interp:u8 }
 struct Track { bone:usize,channel:u8,keys:&'static [Key] }
 struct Clip { length:f32,looping:bool,tracks:&'static [Track] }
+// Only the original computer clip needs Molang math.sin expressions.
+struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
+#[path="joy_anim_data.rs"] mod joy_data;
+static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
+fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
+
 #[path="anim_data.rs"] mod data;
 use data::{BONES,CLIPS,MODEL_NAMES};
 const N:usize=BONES.len();
@@ -53,13 +60,14 @@ struct Joint { pos:[f32;3],rot:[f32;3],scale:[f32;3] }
 const IDENTITY:Joint=Joint{pos:[0.;3],rot:[0.;3],scale:[1.;3]};
 type Frame=[Joint;N];
 static MODELS:Mutex<Option<Arc<Vec<ModelRef>>>>=Mutex::new(None);
-struct History { age:f32,red:bool,hurt:f32,pose:Pose,pose_start:f32,frame:Frame }
+struct History { age:f32,red:bool,hurt:f32,pose:Pose,joy:Option<JoyVisual>,pose_start:f32,frame:Frame }
 static HISTORY:Mutex<Option<Vec<(u32,History)>>>=Mutex::new(None);
 pub fn names()->impl Iterator<Item=String> {MODEL_NAMES.iter().map(|n|format!("touhou_little_maid:maid/{n}"))}
 pub fn refresh(host:&dyn ClientHost) {
     let handles:Option<Vec<_>>=names().map(|n|host.render_assets().model(&Identifier::parse_namespaced(&n)?).ok()).collect();
     *MODELS.lock().unwrap_or_else(|e|e.into_inner())=handles.map(Arc::new);
     HISTORY.lock().unwrap_or_else(|e|e.into_inner()).take();
+    JOY.lock().unwrap_or_else(|e|e.into_inner()).take();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -82,8 +90,8 @@ fn sample(keys:&[Key],t:f32)->[f32;3] {
     }
     std::array::from_fn(|i|a.post[i]+(b.pre[i]-a.post[i])*p)
 }
-fn evaluate(index:usize,time:f32)->Frame {
-    let clip=&CLIPS[index];
+fn evaluate(index:usize,time:f32)->Frame { evaluate_clip(&CLIPS[index],time) }
+fn evaluate_clip(clip:&Clip,time:f32)->Frame {
     let t=if clip.length<=0.{0.}else if clip.looping{time.rem_euclid(clip.length)}else{time.clamp(0.,clip.length)};
     let mut pose=[IDENTITY;N];
     for track in clip.tracks {
@@ -92,6 +100,17 @@ fn evaluate(index:usize,time:f32)->Frame {
         match track.channel {0=>b.pos=x,1=>b.rot=x,2=>b.scale=x,_=>{}}
     }
     pose
+}
+fn joy_frame(kind:Joy,time:f32)->Frame{
+    let (clip,sines)=match kind{
+        Joy::Bookshelf=>(&joy_data::BOOKSHELF,joy_data::BOOKSHELF_SINES),
+        Joy::Computer=>(&joy_data::COMPUTER,joy_data::COMPUTER_SINES),
+        Joy::Keyboard=>(&joy_data::KEYBOARD,joy_data::KEYBOARD_SINES),
+    };
+    let mut frame=evaluate_clip(clip,time);
+    let t=time.rem_euclid(clip.length);
+    for s in sines{frame[s.bone].rot[s.axis]+=(s.phase+t*s.rate).to_radians().sin()*s.amplitude;}
+    frame
 }
 fn mix(a:&mut Frame,b:&Frame,w:f32) {
     let w=w.clamp(0.,1.);
@@ -111,20 +130,26 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let native_speed=l.map_or(0.,|s|s.walk_animation_speed).clamp(0.,1.);
     let (speed,phase)=motion.map_or((native_speed,l.map_or(0.,|s|s.walk_animation_pos)*0.67/std::f32::consts::TAU),
         |(speed,phase)|(speed.max(native_speed),phase));
-    let fishing=super::fishing::visual(e.id);
-    let pose=if wait||fishing{Pose::Sitting}else{l.map_or(Pose::Standing,|s|s.pose)};
+    let joy=joy_visual(e.id);
+    let fishing=joy.is_none()&&super::fishing::visual(e.id);
+    let native_pose=l.map_or(Pose::Standing,|s|s.pose);
+    let pose=if matches!(native_pose,Pose::Dying|Pose::Sleeping|Pose::Swimming){native_pose}
+        else if wait||fishing||joy.is_some(){Pose::Sitting}else{native_pose};
     let red=l.is_some_and(|v|v.has_red_overlay);
     let mut map=HISTORY.lock().unwrap_or_else(|e|e.into_inner());
     let h=map.get_or_insert_with(Vec::new);
     let idx=h.iter().position(|(id,_)|*id==e.id);
     let prev=idx.map(|i|&h[i].1).filter(|x|age>=x.age && age-x.age<20.);
-    let pose_start=prev.filter(|x|x.pose==pose).map_or(age,|x|x.pose_start);
+    let pose_start=prev.filter(|x|x.pose==pose&&x.joy==joy).map_or(age,|x|x.pose_start);
     let hurt=if red && prev.is_none_or(|x|!x.red){age}else{prev.map_or(-100.,|x|x.hurt)};
     let idle_time=age/20.+(e.id%17) as f32*1.21;
     let mut frame=evaluate(IDLE,idle_time);
     let death=l.map_or(0.,|s|s.death_time);
     if death>0. || pose==Pose::Dying {frame=evaluate(DEATH,death/20.);}
-    else if pose==Pose::Sitting {frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
+    else if pose==Pose::Sitting {
+        if let Some(v)=joy{frame=joy_frame(v.kind,(age-pose_start)/20.);}
+        else{frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
+    }
     else if pose==Pose::Sleeping {frame=evaluate(SLEEP,(age-pose_start)/20.);}
     else if pose==Pose::Swimming || l.is_some_and(|s|s.is_in_water) {frame=evaluate(SWIM,age/20.);}
     else if pose==Pose::Crouching {frame=evaluate(SNEAK,age/20.);}
@@ -145,7 +170,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         }
     }
     if pose!=Pose::Sleeping && death<=0. {
-        let aimed=if !wait&&!fishing{aim_pose(e.id)}else{None};
+        let aimed=if !wait&&!fishing&&joy.is_none(){aim_pose(e.id)}else{None};
         let swing=attack_weight(e.id,e.partial);
         // Native bobber is cast by this maid. Preserve the original seated
         // lower body and layer a compatible one-handed rod-holding pose.
@@ -159,7 +184,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
                 if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]=dst[k]-b.base[k];}}
             }
         }
-        if !wait && !fishing && aimed.is_none() && swing>0. {
+        if !wait && !fishing && joy.is_none() && aimed.is_none() && swing>0. {
             for (i,b) in BONES.iter().enumerate(){
                 match b.name {
                     "RightArm"=>{frame[i].rot[0]-=105.*swing;frame[i].rot[1]-=14.*swing;},
@@ -196,7 +221,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
             }
         }
         for (i,b) in BONES.iter().enumerate(){
-            if b.name=="AllHead" {frame[i].rot[0]+=pitch.clamp(-50.,50.);frame[i].rot[1]-=yaw.clamp(-80.,80.);}
+            if b.name=="AllHead" && joy.is_none() {frame[i].rot[0]+=pitch.clamp(-50.,50.);frame[i].rot[1]-=yaw.clamp(-80.,80.);}
             // The source model's eyes are independent, allowing the original-scale face to blink.
             if b.name=="LeftEyelid" || b.name=="RightEyelid" {
                 let blink=(age+(e.id%13) as f32).rem_euclid(65.);
@@ -210,7 +235,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         let dt=(age-prev.age).max(0.);
         if dt>0. {let mut old=prev.frame;mix(&mut old,&frame,1.-(-dt/1.5).exp());frame=old;}
     }
-    let history=History{age,red,hurt,pose,pose_start,frame};
+    let history=History{age,red,hurt,pose,joy,pose_start,frame};
     if let Some(i)=idx {h[i].1=history;} else {if h.len()>=256{h.swap_remove(0);}h.push((e.id,history));}
     frame
 }
@@ -286,6 +311,10 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     }
     }
     {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5|7)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
+    // Resolve the *actual native vehicle* on the client each tick. A stale
+    // attachment on the maid, another vehicle, or missing seat cannot choose a Joy pose.
+    let joys=seen.iter().filter_map(|&id|host.entity(id).and_then(|e|super::maid_joy::visual(host,e)).map(|v|(id,v))).collect();
+    *JOY.lock().unwrap_or_else(|e|e.into_inner())=Some(joys);
     let mut motion=MOTION.lock().unwrap_or_else(|e|e.into_inner());
     let m=motion.get_or_insert_with(std::collections::HashMap::new);
     m.retain(|id,_|seen.contains(id));
@@ -363,4 +392,37 @@ fn armor_material(host:&dyn ClientHost,stack:&ItemStack)->Option<ArmorMaterial> 
     let material=match material {"golden"=>"gold","turtle"=>"turtle_scute",m=>m};
     if !matches!(material,"leather"|"chainmail"|"iron"|"gold"|"diamond"|"netherite"|"turtle_scute"|"armadillo"|"copper") {return None}
     Some(ArmorMaterial{texture:format!("entity/equipment/humanoid/{material}"),leggings:format!("entity/equipment/humanoid_leggings/{material}")})
+}
+
+#[cfg(test)]
+mod original_joy_tests {
+    use super::*;
+    fn bone(name:&str)->usize{BONES.iter().position(|b|b.name==name).unwrap()}
+    fn approx(a:f32,b:f32){assert!((a-b).abs()<0.0002,"{a} != {b}")}
+    #[test]fn source_joy_keyframes_and_molang_are_distinct(){
+        let book=joy_frame(Joy::Bookshelf,2.125);
+        approx(book[bone("Head")].rot[0],15.);
+        approx(book[bone("AllBody")].pos[1],-18.5/24.);
+        approx(book[bone("LeftForeArm")].rot[0],-151.39677);
+        let computer=joy_frame(Joy::Computer,0.);
+        approx(computer[bone("Root")].pos[1],-16./24.);
+        approx(computer[bone("LeftLowerLeg")].rot[0],84.5);
+        approx(computer[bone("RightLowerLeg")].rot[0],80.5);
+        approx(computer[bone("Tail")].rot[1],5.);
+        let t=joy_frame(Joy::Computer,1.);
+        approx(t[bone("LeftLowerLeg")].rot[0],80.5);
+        approx(t[bone("RightLowerLeg")].rot[0],84.5);
+        approx(t[bone("Tail")].rot[1],-8.660254);
+        let keyboard=joy_frame(Joy::Keyboard,0.0833);
+        approx(keyboard[bone("LeftArm")].rot[0],-57.5);
+        approx(keyboard[bone("AllBody")].pos[1],-14./24.);
+        let more=joy_frame(Joy::Keyboard,0.375);
+        assert!((keyboard[bone("LeftForeArm")].rot[1]-more[bone("LeftForeArm")].rot[1]).abs()>0.1);
+        for (kind,length) in [(Joy::Bookshelf,6.),(Joy::Computer,4.),(Joy::Keyboard,4.75)]{
+            let a=joy_frame(kind,0.25);let b=joy_frame(kind,length+0.25);
+            for (a,b) in a.iter().zip(&b){
+                for (a,b) in a.pos.iter().chain(a.rot.iter()).chain(a.scale.iter()).zip(b.pos.iter().chain(b.rot.iter()).chain(b.scale.iter())){approx(*a,*b);}
+            }
+        }
+    }
 }

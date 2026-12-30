@@ -7,8 +7,10 @@ use std::{collections::{HashMap,HashSet},sync::Mutex};
 use super::{maid_inventory as inv,maid_schedule::Phase};
 pub const IDS:[&str;3]=["touhou_little_maid:bookshelf","touhou_little_maid:computer","touhou_little_maid:keyboard"];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Joy{Bookshelf,Computer,Keyboard}
+pub(crate) enum Joy{Bookshelf,Computer,Keyboard}
 impl Joy{
+ fn wire(self)->i32{match self{Self::Bookshelf=>1,Self::Computer=>2,Self::Keyboard=>3}}
+ fn from_wire(v:i32)->Option<Self>{match v{1=>Some(Self::Bookshelf),2=>Some(Self::Computer),3=>Some(Self::Keyboard),_=>None}}
  fn from_id(id:&str)->Option<Self>{match id {
   "touhou_little_maid:bookshelf"=>Some(Self::Bookshelf),
   "touhou_little_maid:computer"=>Some(Self::Computer),
@@ -20,6 +22,23 @@ impl Joy{
  fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.}}
 }
 pub const KIND:&str="touhou_little_maid:sit";
+// Original EntitySit carries its source SIT_TYPE in tracked entity data.
+static JOY_KIND:AttachmentType<i32>=AttachmentType{
+ namespace:"touhou_little_maid",name:"joy_seat_kind",default:||0,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{
+  encode:|v|if Joy::from_wire(*v).is_some()||*v==0{Ok([("kind".into(),Tag::Int(*v))].into())}else{Err(AttachmentError::Decode)},
+  decode:|d|match d.get(&"kind".into()){Some(Tag::Int(v)) if Joy::from_wire(*v).is_some()||*v==0=>Ok(*v),_=>Err(AttachmentError::Decode)}
+ })
+};
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct JoyVisual{pub(crate) kind:Joy,seat:u32,uuid:Option<u128>}
+pub(crate) fn visual(h:&mut dyn ClientHost,e:EntityRef)->Option<JoyVisual>{
+ let v=e.vehicle(h)?;
+ if !v.kind(h).is_some_and(|k|k.id(h)==KIND){return None}
+ let kind=Joy::from_wire(JOY_KIND.get_existing(h,Holder::Entity(v.id())).ok().flatten()?)?;
+ Some(JoyVisual{kind,seat:v.id(),uuid:v.known_uuid(h)})
+}
+
 const FILE:&str="joy-bookshelves-v1.dat";
 const MAX:usize=16384;
 const SPEED:f64=0.6;
@@ -130,6 +149,7 @@ fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
   let u=seat.uuid(h)?;
   if !seat.set_rotation(h,yaw,0.)||!seat.set_saved(h,false)||!seat.set_no_gravity(h,true)||block_info(h,l,p)!=Some((kind,yaw)){return None}
   if !passenger.start_riding(h,seat,false)||passenger.vehicle(h)!=Some(seat){return None}
+  let _=JOY_KIND.set(h,Holder::Entity(seat.id()),kind.wire());
   Some(Seat{level:l,pos:p,kind,yaw,entity:seat,uuid:u,empty_since:None})
  })();
  if let Some(row)=ok{
@@ -291,4 +311,12 @@ impl BlockPart for JoyBlock{
  // against actual loaded block state, so bookmarks survive the upgrade.
  let old=vec![1,0,0,0,0,0,64,0,0,0,0,0,0,0];
  assert_eq!(decode(&old),Some([(0,[0,64,0])].into_iter().collect()));
+}
+
+#[test]fn original_joy_wire_has_no_other_vehicle_alias(){
+ for k in [Joy::Bookshelf,Joy::Computer,Joy::Keyboard]{assert_eq!(Joy::from_wire(k.wire()),Some(k));}
+ assert_eq!(Joy::from_wire(0),None);assert_eq!(Joy::from_wire(4),None);assert_eq!(Joy::from_wire(-1),None);
+ let codec=JOY_KIND.codec.as_ref().unwrap();
+ for v in 0..4{assert_eq!((codec.decode)(&(codec.encode)(&v).unwrap()).unwrap(),v);}
+ assert!((codec.decode)(&[("kind".into(),Tag::Int(4))].into()).is_err());
 }

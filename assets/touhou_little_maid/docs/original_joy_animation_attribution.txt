@@ -1,0 +1,11 @@
+Touhou Little Maid, original animation assets (TartaricAcid and contributors).
+Source: https://github.com/TartaricAcid/TouhouLittleMaid/tree/8a3ac5e9eacf0c6d63adf8832949f3ce81484fe6
+License: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+Full unmodified original license text is in original_fairy_license.txt (same LICENSE-CC file).
+Original LICENSE-CC blob 9b7683b82785f89c1e6f1db39dab97e9f725d55c.
+Assets excerpted: maid.animation.json (bookshelf, keyboard); winefox.animation.json (computer).
+The original GeckoModelLoader fills missing model-specific clips from default maid animation.
+Converted to this port's 1/24 unit and mirrored X/Z conventions; missing Skirt bone omitted.
+Generated animation data is a CC BY-NC-SA 4.0 adaptation, independent of the port code license.
+No sounds or music are included in this animation addition.
