@@ -667,46 +667,56 @@ pub fn apply_jizo(host:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->b
  }).is_ok()
 }
 
-/// Collect nearby dropped items with an equipped magnet. Keep overflow in the world.
+/// Simulate an exact-component insertion without modifying the world.
+fn pickup_plan(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack)->Option<(StackList<ItemResource>,u32)>{
+ let cap=local_capacity(host,data);
+ let resource=ItemResource::of(stack);
+ let mut next=data.clone();
+ let left=insert_local(&mut next,cap,&resource,stack.count(),stack_limit(host,stack),|r|r.matches(stack));
+ (left<stack.count()).then_some((next,left))
+}
+pub(crate) fn pickup_candidate(host:&dyn ServerHost,e:EntityRef)->Option<ItemStack>{
+ let item=host.item_entity(e)?;
+ if item.pickup_delay(host).is_none_or(|n|n>0)||item.target(host).is_some(){return None}
+ let stack=item.stack(host)?;
+ // Vanilla shulker boxes cannot fit inside container items in the source.
+ let id=stack.item().id(host);
+ if id=="minecraft:shulker_box"||id.starts_with("minecraft:")&&id.ends_with("_shulker_box"){return None}
+ Some(stack)
+}
+pub(crate) fn pickup_fits(host:&dyn ServerHost,data:&StackList<ItemResource>,stack:&ItemStack)->bool{
+ let cap=local_capacity(host,data);let max=stack_limit(host,stack);
+ bag_indices(cap).any(|i|match data.get(i).and_then(Option::as_ref){
+  None=>true,Some((r,n))=>*n<max&&r.matches(stack)
+ })
+}
+pub(crate) fn pickup_visible(host:&dyn ServerHost,l:LevelRef,maid:EntityRef,item:EntityRef)->bool{
+ let (Some(a),Some(mut b))=(maid.eye_position(host),item.position(host))else{return false};
+ b[1]+=0.125;
+ l.line_of_sight(host,a,b)==Some(true)||l.clip(host,a,b,ClipBlock::Collider,ClipFluid::None).is_some_and(|v|v.miss)
+}
+/// Preserve overflow and the exact item stack; never touch a reserved drop.
+pub(crate) fn collect_dropped(host:&mut dyn ServerHost,maid:EntityRef,e:EntityRef,radius:f64,magnet:bool)->bool{
+ let (Some(a),Some(b),Some(l))=(maid.position(host),e.position(host),maid.level(host))else{return false};
+ if e.level(host)!=Some(l)||!pickup(host,maid.id())||!super::maid_pickup::in_contact(a,b,radius,magnet){return false}
+ if !magnet&&!pickup_visible(host,l,maid,e){return false}
+ let Some(stack)=pickup_candidate(host,e)else{return false};
+ let Ok(data)=storage(host,maid.id())else{return false};
+ let Some((next,left))=pickup_plan(host,&data,&stack)else{return false};
+ let Some(item)=host.item_entity(e)else{return false};
+ if BAG.set(host,Holder::Entity(maid.id()),next).is_err(){return false}
+ let removed=if left==0{e.discard(host)}else{with_count(&stack,left).is_some_and(|s|item.set_stack(host,s)==Ok(true))};
+ if removed{maid.play_sound(host,"minecraft:entity.item.pickup",0.2,1.4);true}
+ else{let _=BAG.set(host,Holder::Entity(maid.id()),data);false}
+}
+/// Collect nearby drops; keep the existing equipped-magnet reach.
 pub fn magnet_pickup(host:&mut dyn ServerHost,e:EntityRef) {
  if !pickup(host,e.id()){return}
- let radius=if has_bauble(host,e.id(),"touhou_little_maid:item_magnet_bauble"){6.}else{1.5};
- let Ok(mut data)=storage(host,e.id()) else{return};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- if cap==0{return}
- let (Some(pos),Some(level))=(e.position(host),e.level(host)) else{return};
- let Some(near)=level.entities_in(host,pos.map(|x|x-radius),pos.map(|x|x+radius)) else{return};
- for entity in near {
-  let Some(item)=host.item_entity(entity) else{continue};
-  if item.pickup_delay(host).is_none_or(|n|n>0) || item.target(host).is_some(){continue}
-  let Some(stack)=item.stack(host) else{continue};
-  let mut next=data.clone();
-  let needed=bag_index(cap.saturating_sub(1))+1;if next.len()<needed.max(37){next.resize(needed.max(37),None)}
-  let resource=ItemResource::of(&stack);
-  let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
-   Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).min(64)
-  };
-  let mut left=stack.count();
-  for slot in bag_indices(cap) {
-   if let Some((r,n))=&mut next[slot] {
-    if r.matches(&stack) {
-     let take=left.min(max.saturating_sub(*n));*n+=take;left-=take;
-    }
-   }
-   if left==0{break}
-  }
-  for slot in bag_indices(cap) {
-   if left==0{break}
-   if next[slot].is_none(){let take=left.min(max);next[slot]=Some((resource.clone(),take));left-=take;}
-  }
-  if left==stack.count(){continue}
-  if BAG.set(host,Holder::Entity(e.id()),next.clone()).is_err(){continue}
-  let removed=if left==0{entity.discard(host)}else{
-   with_count(&stack,left).is_some_and(|s|item.set_stack(host,s)==Ok(true))
-  };
-  if removed{data=next;e.play_sound(host,"minecraft:entity.item.pickup",0.2,1.4);}
-  else {let _=BAG.set(host,Holder::Entity(e.id()),data.clone());}
- }
+ let magnet=has_bauble(host,e.id(),"touhou_little_maid:item_magnet_bauble");
+ let radius=if magnet{6.}else{1.5};
+ let (Some(pos),Some(level))=(e.position(host),e.level(host))else{return};
+ let Some(near)=level.entities_in(host,pos.map(|x|x-radius),pos.map(|x|x+radius))else{return};
+ for entity in near{if host.item_entity(entity).is_some(){let _=collect_dropped(host,e,entity,radius,magnet);}}
 }
 
 pub static FAVOR:AttachmentType<i32>=AttachmentType{
