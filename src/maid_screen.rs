@@ -8,6 +8,10 @@ const TASKS:&[(&str,&str)]=&[
  ("attack","minecraft:iron_sword"),("ranged_attack","minecraft:bow"),("crossbow_attack","minecraft:crossbow"),("danmaku_attack","minecraft:blaze_rod"),("trident_attack","minecraft:trident"),("farm","minecraft:iron_hoe"),("melon","minecraft:melon_slice"),("cocoa","minecraft:cocoa_beans"),("shears","minecraft:shears"),("sugar_cane","minecraft:sugar_cane"),("honey","minecraft:honey_bottle"),("grass","minecraft:short_grass"),("snow","minecraft:snowball"),("feed","minecraft:bread"),("milk","minecraft:milk_bucket"),("torch","minecraft:torch"),("feed_animal","minecraft:wheat"),("extinguishing","minecraft:water_bucket"),("board_games","minecraft:book"),("fishing","minecraft:fishing_rod"),("guard_owner","minecraft:bell"),("cook","minecraft:bread"),("brew","minecraft:potion")];
 const PAGE:usize=11;
 const W:f32=338.;const H:f32=232.;
+fn board_rect(i:usize)->[f32;4]{
+ let n=super::maid_board::N;
+ [75.+(i%n) as f32*12.5,26.+(i/n) as f32*12.5,12.,12.]
+}
 #[derive(Clone,Copy)]
 struct Layout{origin:[f32;2],scale:f32}
 impl Layout{
@@ -15,7 +19,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),Close,Device,Home,Pickup,BagPage,Shift(bool)}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),BoardCell(usize),Close,Device,Home,Pickup,BagPage,Shift(bool)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<VecDeque<Request>>=Mutex::new(VecDeque::new());
@@ -134,16 +138,16 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
  let board_view=current==21;
  *BOARD_VIEW.lock().unwrap_or_else(|e|e.into_inner())=board_view;
  if board_view {
-  let cells=status.as_ref().and_then(|s|ItemResource::of(s).value(host,&ComponentId::new("minecraft:custom_data")?)).and_then(|t|match t {Tag::Compound(d)=>match d.get(&"board".into()){Some(Tag::String(v))=>Some(v.to_string_lossy()),_=>None},_=>None}).unwrap_or_else(||".".repeat(81));
+  let cells=status.as_ref().and_then(|s|ItemResource::of(s).value(host,&ComponentId::new("minecraft:custom_data")?)).and_then(|t|match t {Tag::Compound(d)=>match d.get(&"board".into()){Some(Tag::String(v))=>Some(v.to_string_lossy()),_=>None},_=>None}).unwrap_or_else(||".".repeat(super::maid_board::SIZE));
   panel(d,l,[1.,1.,336.,230.]);
   label(d,l,12.,8.,"酒狐 · 五子棋",0xff404040);
   label(d,l,220.,8.,super::maid_board::result(&cells),0xff404040);
-  for i in 0..81 {
-   let r=[74.+(i%9) as f32*21.,27.+(i/9) as f32*21.,20.,20.];
+  for i in 0..super::maid_board::SIZE {
+   let r=board_rect(i);
    slot(d,l,r,false,l.hit(mouse,r));
    match cells.as_bytes().get(i) {
-    Some(b'X')=>label(d,l,r[0]+6.,r[1]+5.,"●",0xff303030),
-    Some(b'O')=>label(d,l,r[0]+6.,r[1]+5.,"●",0xffeeeeee),
+    Some(b'X')=>label(d,l,r[0]+2.,r[1]+1.,"●",0xff303030),
+    Some(b'O')=>label(d,l,r[0]+2.,r[1]+1.,"●",0xffeeeeee),
     _=>{}
    }
   }
@@ -419,7 +423,7 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   if button==0 {
    if l.hit(mouse,[8.,192.,60.,20.]){queue(menu,Action::BoardCommand(true));}
    else if l.hit(mouse,[270.,192.,60.,20.]){queue(menu,Action::BoardCommand(false));}
-   else {for i in 0..81 {if l.hit(mouse,[74.+(i%9) as f32*21.,27.+(i/9) as f32*21.,20.,20.]){queue(menu,Action::Click(i,false));break;}}}
+   else {for i in 0..super::maid_board::SIZE {if l.hit(mouse,board_rect(i)){queue(menu,Action::BoardCell(i));break;}}}
   }
   return Flow::Cancel
  }
@@ -453,6 +457,6 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).pop_front()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::BoardCell(i)=>{if let Some((slot,button))=super::maid_board::wire_cell(i){req.menu.click(host,&[MenuClick::Swap{slot,with:SwapWith::Hotbar(button)}]);}},Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 

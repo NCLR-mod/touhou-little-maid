@@ -929,8 +929,8 @@ impl Hooks for MaidPort {
               let _=host.menu_set_items(event.uuid,event.window,items);
               return;
             }
-          } else if current_work==21 && event.mode==0 && event.button==0 && index<81 {
-            let _=maid_board::play(host,id,index);
+          } else if current_work==21 && event.mode==2 && maid_board::cell_from_wire(index,event.button as i32).is_some() {
+            if let Some(cell)=maid_board::cell_from_wire(index,event.button as i32){let _=maid_board::play(host,id,cell);}
           } else if current_work==21 && event.mode==2 && index==maid_inventory::VOICE && event.button==7 {
             let _=maid_board::reset(host,id);
           } else if current_work==21 && event.mode==2 && index==maid_inventory::VOICE && event.button==8 {
