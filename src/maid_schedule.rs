@@ -42,6 +42,7 @@ fn anchor(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,n:i32)->Option<[i32;3]>{
  point(n).or_else(||point(0))
 }
 pub fn work_center(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef)->Option<[f64;3]>{anchor(h,l,e,0).map(center)}
+pub fn leisure_center(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef)->Option<[f64;3]>{anchor(h,l,e,2).map(center)}
 fn leisure(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,m:MobRef,at:[f64;3],around:[f64;3],now:i64){
  if sq(at,around)>36.{m.move_to(h,around,0.45);return}
  let existing=LEISURE.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|v|v.get(&e.id())).copied();

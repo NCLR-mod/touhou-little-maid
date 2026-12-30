@@ -184,3 +184,59 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
  assert!(within_border(a,[0.,0.,1.,1.]));assert!(!within_border(a,[0.,0.,0.9,1.]));
 }
 
+
+// Original 8a3ac5e9 MaidBegTask and default MaidTemptationItem=cake.
+// The real owner only, visible within six blocks; walk at 0.6 until
+// strictly inside two blocks, then keep looking. No food transfer or favor
+// changes; the owner's item stack is never consumed by temptation.
+static BEG:Mutex<Option<HashMap<u32,(u128,u128)>>>=Mutex::new(None);
+pub fn forget_beg(id:u32){
+ if let Some(m)=BEG.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}
+}
+pub fn stop_beg(h:&mut dyn ServerHost,e:EntityRef){
+ let old=BEG.lock().unwrap_or_else(|e|e.into_inner()).as_mut().and_then(|m|m.remove(&e.id()));
+ if old.is_some_and(|(maid,_)|e.uuid(h)==Some(maid)){if let Some(m)=h.mob(e){m.stop(h);}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BegAction{None,Walk,Look}
+fn beg_action(d2:f64,cake:bool,visible:bool,restricted:bool)->BegAction{
+ if !d2.is_finite()||d2<0.||d2>=36.||!cake||!visible||!restricted{return BegAction::None}
+ if d2<4.{BegAction::Look}else{BegAction::Walk}
+}
+pub fn beg_tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128,home:Option<[f64;3]>,anchor:Option<[f64;3]>)->bool{
+ let candidate=(||{
+  let (Some(mob),Some(maid),Some(at))=(h.mob(e),e.uuid(h),e.position(h))else{return None};
+  if e.level(h)!=Some(l)||e.is_passenger(h)!=Some(false)||!matches!(e.leash_holder(h),Some(LeashHolder::Unleashed))||
+      h.living(e).is_none_or(|v|v.alive(h)!=Some(true)||v.is_sleeping(h)!=Some(false))||low_air(h,e){return None}
+  // A saved home in another dimension is not an unrestricted owner follow.
+  let has_home=super::maid_inventory::HOME.get_existing(h,Holder::Entity(e.id())).ok()?.is_some_and(|d|!d.is_empty());
+  if has_home&&super::maid_inventory::home(h,e).is_none(){return None}
+  let p=h.player(owner).filter(|p|p.level(h)==Some(l)&&p.is_spectator(h)==Some(false))?;
+  let target=p.entity();let living=h.living(target)?;
+  if living.alive(h)!=Some(true){return None}
+  let to=target.position(h)?;let eyes=target.eye_position(h)?;
+  let cake=living.equipment(h,EquipmentSlot::MainHand).is_some_and(|s|s.count()>0&&s.item().id(h)=="minecraft:cake");
+  let d2=(0..3).map(|i|(at[i]-to[i]).powi(2)).sum::<f64>();
+  let restricted=[home,anchor].into_iter().all(|center|super::maid_inventory::home_allows(center,at)&&super::maid_inventory::home_allows(center,to));
+  if beg_action(d2,cake,true,restricted)==BegAction::None{return None}
+  let visible=e.eye_position(h).is_some_and(|a|l.line_of_sight(h,a,eyes)==Some(true));
+  let action=beg_action(d2,cake,visible,restricted);
+  (action!=BegAction::None).then_some((mob,maid,to,eyes,action))
+ })();
+ let Some((mob,maid,to,eyes,action))=candidate else{stop_beg(h,e);return false};
+ {let mut g=BEG.lock().unwrap_or_else(|e|e.into_inner());let m=g.get_or_insert_with(HashMap::new);if m.len()>=256&&!m.contains_key(&e.id()){return false}m.insert(e.id(),(maid,owner));}
+ forget(e.id());
+ let _=mob.look_at(h,eyes);
+ match action{BegAction::Walk=>{let _=mob.move_to(h,to,0.6);},BegAction::Look=>{mob.stop(h);},BegAction::None=>{}}
+ true
+}
+#[test]fn original_owner_cake_beg_thresholds(){
+ assert_eq!(beg_action(35.99,true,true,true),BegAction::Walk);
+ assert_eq!(beg_action(36.,true,true,true),BegAction::None);
+ assert_eq!(beg_action(4.,true,true,true),BegAction::Walk);
+ assert_eq!(beg_action(3.99,true,true,true),BegAction::Look);
+ for (cake,visible,restrict) in [(false,true,true),(true,false,true),(true,true,false)]{
+  assert_eq!(beg_action(2.,cake,visible,restrict),BegAction::None);
+ }
+ assert_eq!(beg_action(f64::NAN,true,true,true),BegAction::None);
+}
