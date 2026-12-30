@@ -21,6 +21,7 @@ mod maid_items;
 mod maid_schedule;
 mod maid_follow;
 mod maid_panic;
+mod maid_swim;
 mod maid_inventory;
 mod maid_screen;
 mod maid_work;
@@ -591,7 +592,9 @@ impl Hooks for MaidPort {
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
             for g in mob.goals(host).unwrap_or_default(){let _=mob.remove_goal(host,g.id);}
             for g in mob.target_goals(host).unwrap_or_default(){let _=mob.remove_target_goal(host,g.id);}
-            let _=mob.add_goal(host,0,&GoalSpec::Float);
+            // Original MaidSwimJumpTask is driven below; native Float would
+            // jump unconditionally during submerged pathfinding. Keep floatable paths.
+            let _=mob.set_can_float(host,true);
             let _=mob.add_goal(host,8,&GoalSpec::LookAtPlayer{range:8.,probability:0.04,only_horizontal:false,mobs:false,only:None});
             let _=mob.add_goal(host,9,&GoalSpec::RandomLookAround);
             if owner_id(host,id).is_none(){
@@ -660,14 +663,15 @@ impl Hooks for MaidPort {
             ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
             fishing::tick(host,event.level,&blocked);
         }
-        if event.level.game_time(host).is_none_or(|t|t%10!=0){return;}
+        let Some(now)=event.level.game_time(host)else{return;};
         let Some(dim)=event.level.dimension().id(host) else{return;};
+        let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
+        if now%10!=0{maid_swim::tick(host,event.level,&entities);return;}
         scarecrow::tick(host,event.level);
         fairy::tick(host,event.level);
         gift_box::tick_level(host,event.level);
         altar::collect_orbs(host,event.level);
         altar::sync_display(host,event.level);
-        let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
         for (uuid,session) in &active {
             if !valid_menu(host,*uuid,*session) {
@@ -688,7 +692,7 @@ impl Hooks for MaidPort {
                 }
             }
         }
-        for entity in entities {
+        for entity in entities.iter().copied() {
             if host.entity(entity.id())!=Some(entity) { melee::forget(entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
             if host.living(entity).and_then(|l|l.alive(host))!=Some(true){continue;}
             maid_oven::tick(host,event.level,entity.id(),10);
@@ -884,6 +888,9 @@ impl Hooks for MaidPort {
             // owns chase/teleport, and idle/work navigation can keep its own target.
 
         }
+        // Evaluate after ten-tick work navigation has made its decision. On
+        // other ticks the same native jump request runs just once per maid.
+        maid_swim::tick(host,event.level,&entities);
     }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent) {
         let session=self.menus.lock().unwrap_or_else(|e|e.into_inner()).get(&event.uuid).copied();
