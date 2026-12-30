@@ -592,6 +592,35 @@ pub fn finish_work_meal(h:&mut dyn ServerHost,e:EntityRef,point:i32)->bool{
  })else{return false};
  if next!=old{update_favor_attributes(h,e,next);true}else{false}
 }
+// Source STEAL_EDIBLE_BLOCK is independent from the work meal: consuming
+// an actual cake bite can grant one point at most once every 3600 ticks.
+fn edible_counter(d:&mut Compound,old:i32)->Option<i32>{
+ match d.get(&"edible_block".into()){None=>{},Some(Tag::Int(n)) if *n<=0=>{},_=>return None}
+ d.insert("edible_block".into(),Tag::Int(3600));
+ Some(old.saturating_add(1).clamp(0,384))
+}
+pub(crate) fn finish_edible_block(h:&mut dyn ServerHost,e:EntityRef)->bool{
+ let holder=Holder::Entity(e.id());
+ let Ok((old,next))=h.transaction(|h,_|{
+  let old=FAVOR.get_existing(h,holder).map_err(|_|())?.unwrap_or(0);
+  let mut d=FAVOR_CD.get_existing(h,holder).map_err(|_|())?.unwrap_or_default();
+  let next=edible_counter(&mut d,old).ok_or(())?;
+  FAVOR_CD.set(h,holder,d).map_err(|_|())?;
+  if next!=old{FAVOR.set(h,holder,next).map_err(|_|())?;}
+  Ok::<(i32,i32),()>((old,next))
+ })else{return false};
+ if next!=old{update_favor_attributes(h,e,next);true}else{false}
+}
+#[test]fn edible_block_has_own_persistent_cooldown(){
+ let mut d=Compound::default();d.insert("meal".into(),Tag::Int(2700));
+ assert_eq!(edible_counter(&mut d,63),Some(64));
+ assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(2700)));
+ assert_eq!(d.get(&"edible_block".into()),Some(&Tag::Int(3600)));
+ assert_eq!(edible_counter(&mut d,64),None);
+ d.insert("edible_block".into(),Tag::Int(0));
+ assert_eq!(edible_counter(&mut d,384),Some(384));
+ assert_eq!(d.get(&"edible_block".into()),Some(&Tag::Int(3600)));
+}
 #[test]fn work_meal_zero_point_keeps_persisted_counter(){
  let mut d=Compound::default();d.insert("sleep".into(),Tag::Int(10));
  assert_eq!(work_meal_counter(&mut d,63,0),Some(63));
@@ -845,7 +874,7 @@ static FAVOR_CD:AttachmentType<Compound>=AttachmentType{
  codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),
  copy_on_death:false,sync:false
 };
-const CD_KEYS:[&str;8]=["meal","sleep","play","gomoku","death","bookshelf","computer","keyboard"];
+const CD_KEYS:[&str;9]=["meal","sleep","play","gomoku","death","bookshelf","computer","keyboard","edible_block"];
 fn meal_ready(h:&mut dyn ServerHost,e:EntityRef)->bool{favor(h,e.id())<384&&cd_get(h,e.id(),"meal")<=0}
 fn cd_get(host:&mut dyn ServerHost,id:u32,key:&str)->i32 {
  let holder=Holder::Entity(id);

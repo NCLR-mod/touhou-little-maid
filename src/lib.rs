@@ -6,6 +6,7 @@ mod fairy;
 mod fairy_danmaku;
 mod scarecrow;
 mod snack_cabinet;
+mod maid_snack;
 mod gift_box;
 mod shrine;
 mod tombstone;
@@ -422,9 +423,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -540,7 +541,7 @@ impl Hooks for MaidPort {
         rockets::register(registrar);
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
-        let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);
+        let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);maid_snack::register(registrar);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
@@ -641,7 +642,7 @@ impl Hooks for MaidPort {
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
-            maid_panic::forget(event.entity);maid_schedule::forget(event.entity);maid_follow::forget(event.entity);maid_follow::forget_ride(event.entity);maid_follow::forget_beg(event.entity);
+            maid_snack::forget(event.entity);maid_panic::forget(event.entity);maid_schedule::forget(event.entity);maid_follow::forget(event.entity);maid_follow::forget_ride(event.entity);maid_follow::forget_beg(event.entity);
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
@@ -700,7 +701,7 @@ impl Hooks for MaidPort {
             }
         }
         for entity in entities.iter().copied() {
-            if host.entity(entity.id())!=Some(entity) { melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
+            if host.entity(entity.id())!=Some(entity) { maid_snack::forget(entity.id());melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
             if host.living(entity).and_then(|l|l.alive(host))!=Some(true){continue;}
             maid_oven::tick(host,event.level,entity.id(),10);
             maid_tank::tick(host,event.level,entity);
@@ -801,7 +802,11 @@ impl Hooks for MaidPort {
             if phase==maid_schedule::Phase::Leisure{
                 let restriction=maid_inventory::home(host,entity);let anchor=maid_schedule::leisure_center(host,event.level,entity);
                 if maid_follow::beg_tick(host,event.level,entity,owner,restriction,anchor){continue;}
+                if maid_snack::tick(host,event.level,entity,owner,phase,restriction.or(anchor)){
+                    maid_follow::forget_beg(entity.id());continue;
+                }
             }else if phase==maid_schedule::Phase::Rest||work!=0{maid_follow::stop_beg(host,entity);}
+            if phase==maid_schedule::Phase::Rest{maid_snack::interrupt(entity.id());}
             if maid_schedule::tick(host,event.level,entity){maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());continue;}
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){maid_follow::forget_beg(entity.id());mob.move_to(host,center,0.6);continue;}}
@@ -822,6 +827,14 @@ impl Hooks for MaidPort {
             if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
             if work==20 && extinguishing::rescue(host,event.level,entity,owner,home){continue;}
             if work==16 && maid_animals::feed_owner(host,event.level,entity,owner,home){continue;}
+            // Source snack task requires an available movement goal. Existing
+            // animal/block work is not abandoned; combat, meals, owner follow,
+            // fishing and fire rescue have already had their priority.
+            let busy=self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).contains_key(&entity.id())
+                ||self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).contains_key(&entity.id());
+            if !busy && phase==maid_schedule::Phase::Work && maid_snack::tick(host,event.level,entity,owner,phase,home){
+                maid_follow::forget_beg(entity.id());continue;
+            }
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
             if work==24 {maid_cook::tick(host,event.level,entity.id(),10);}
             if work==25 {maid_brew::tick(host,event.level,entity.id(),10);}

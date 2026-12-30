@@ -103,6 +103,9 @@ fn safe_block(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
 }
 pub(crate) fn destination(h:&dyn ServerHost,l:LevelRef,e:EntityRef,owner:[f64;3],p:[i32;3],allow_water:bool)->Option<[f64;3]>{
  if near_owner(owner,p){return None}
+ safe_destination(h,l,e,p,allow_water)
+}
+pub(crate) fn safe_destination(h:&dyn ServerHost,l:LevelRef,e:EntityRef,p:[i32;3],allow_water:bool)->Option<[f64;3]>{
  let at=e.position(h)?;let bb=e.bounding_box(h)?;
  let to=[p[0]as f64+0.5,p[1]as f64,p[2]as f64+0.5];
  let bb=bb.map(|v|std::array::from_fn(|i|v[i]-at[i]+to[i]));

@@ -99,12 +99,12 @@ fn supply_hands(h:&dyn ServerHost,m:EntityRef,item:&str)->Option<(EquipmentSlot,
  [EquipmentSlot::MainHand,EquipmentSlot::OffHand].into_iter()
   .find_map(|slot|living.equipment(h,slot).filter(|s|s.count()>0&&s.item().id(h)==item).map(|s|(slot,s)))
 }
-fn supply_ready(h:&mut dyn ServerHost,m:EntityRef,item:&str)->bool{
+pub(crate) fn supply_ready(h:&mut dyn ServerHost,m:EntityRef,item:&str)->bool{
  inv::pack_has(h,m.id(),item)||supply_hands(h,m,item).is_some()
 }
 fn torch_ready(h:&mut dyn ServerHost,m:EntityRef)->bool{supply_ready(h,m,TORCH)}
-struct SupplyDebit{one:ItemStack,hand:Option<(EquipmentSlot,ItemStack,Option<ItemStack>)>}
-fn take_supply(h:&mut dyn ServerHost,m:EntityRef,item:&str)->Option<SupplyDebit>{
+pub(crate) struct SupplyDebit{one:ItemStack,hand:Option<(EquipmentSlot,ItemStack,Option<ItemStack>)>}
+pub(crate) fn take_supply(h:&mut dyn ServerHost,m:EntityRef,item:&str)->Option<SupplyDebit>{
  // Original getAvailableInv(false): backpack first, then both hands.
  if inv::pack_has(h,m.id(),item){
   return inv::pack_take_one(h,m.id(),item).map(|one|SupplyDebit{one,hand:None})
@@ -116,7 +116,7 @@ fn take_supply(h:&mut dyn ServerHost,m:EntityRef,item:&str)->Option<SupplyDebit>
  if living.equipment(h,slot).as_ref()!=Some(&before)||living.set_equipment(h,slot,after.clone())!=Ok(true){return None}
  Some(SupplyDebit{one,hand:Some((slot,before,after))})
 }
-fn refund_supply(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],debit:SupplyDebit){
+pub(crate) fn refund_supply(h:&mut dyn ServerHost,l:LevelRef,m:EntityRef,p:[i32;3],debit:SupplyDebit){
  if let Some((slot,before,after))=debit.hand {
   if let Some(living)=h.living(m){
    if living.equipment(h,slot)==after&&living.set_equipment(h,slot,Some(before))==Ok(true){return}
