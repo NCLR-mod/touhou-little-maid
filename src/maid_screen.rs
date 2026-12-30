@@ -142,6 +142,10 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
   panel(d,l,[1.,1.,336.,230.]);
   label(d,l,12.,8.,"酒狐 · 五子棋",0xff404040);
   label(d,l,220.,8.,super::maid_board::result(&cells),0xff404040);
+  let wins=status.as_ref().and_then(|v|inv::status_data(host,v,"board_wins")).unwrap_or(0).max(0);
+  let rank=super::maid_board::rank(wins);
+  label(d,l,8.,48.,&format!("棋力：LV{rank}"),0xff404040);
+  label(d,l,8.,62.,&format!("胜局：{}",wins.min(99999)),0xff404040);
   for i in 0..super::maid_board::SIZE {
    let r=board_rect(i);
    slot(d,l,r,false,l.hit(mouse,r));
