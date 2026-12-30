@@ -565,22 +565,44 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
  },0.8,1.);
  true
 }
-/// Eat one food from the equipped backpack, respecting its capacity.
-pub fn eat_from_pack(host:&mut dyn ServerHost,e:EntityRef)->bool{
- // Injured self-healing now belongs to the real use session, not a
- // second instantaneous bag deletion/affinity award.
- if host.living(e).is_none_or(|l|l.health(host).zip(l.max_health(host)).is_none_or(|(hp,max)|super::maid_animals::heal_meal_needed(hp,max)))||!meal_ready(host,e){return false}
- let Ok(mut data)=storage(host,e.id())else{return false};
- let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
- for i in bag_indices(cap) {
-  let Some(stack)=peek(&data,i)else{continue};
-  let Some(n)=food_value(host,&stack)else{continue};
-  let Some((r,count))=data[i].clone()else{continue};
-  data[i]=if count>1{Some((r,count-1))}else{None};
-  if BAG.set(host,Holder::Entity(e.id()),data).is_ok(){eat_effect(host,e,n);return true}
-  return false
- }
- false
+/// The old meal key is retained as the persistent work-meal cooldown,
+/// including existing saves. Unlike a generic favor award, zero points
+/// also consume the original 3-minute cooldown.
+fn work_meal_counter_ready(d:&Compound)->bool{
+ match d.get(&"meal".into()){None=>true,Some(Tag::Int(n))=>*n<=0,_=>false}
+}
+pub fn work_meal_ready(h:&mut dyn ServerHost,e:EntityRef)->bool{
+ FAVOR_CD.get_existing(h,Holder::Entity(e.id())).is_ok_and(|d|d.is_none_or(|d|work_meal_counter_ready(&d)))
+}
+fn work_meal_counter(d:&mut Compound,old:i32,point:i32)->Option<i32>{
+ if !work_meal_counter_ready(d)||!(0..=1).contains(&point){return None}
+ d.insert("meal".into(),Tag::Int(3600));
+ Some((old.saturating_add(point)).clamp(0,384))
+}
+pub fn finish_work_meal(h:&mut dyn ServerHost,e:EntityRef,point:i32)->bool{
+ if !work_meal_ready(h,e)||!(0..=1).contains(&point){return false}
+ let holder=Holder::Entity(e.id());
+ let Ok((old,next))=h.transaction(|h,_|{
+  let old=FAVOR.get_existing(h,holder).map_err(|_|())?.unwrap_or(0);
+  let mut d=FAVOR_CD.get_existing(h,holder).map_err(|_|())?.unwrap_or_default();
+  let next=work_meal_counter(&mut d,old,point).ok_or(())?;
+  FAVOR_CD.set(h,holder,d).map_err(|_|())?;
+  if next!=old{FAVOR.set(h,holder,next).map_err(|_|())?;}
+  Ok::<(i32,i32),()>((old,next))
+ })else{return false};
+ if next!=old{update_favor_attributes(h,e,next);true}else{false}
+}
+#[test]fn work_meal_zero_point_keeps_persisted_counter(){
+ let mut d=Compound::default();d.insert("sleep".into(),Tag::Int(10));
+ assert_eq!(work_meal_counter(&mut d,63,0),Some(63));
+ assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(3600)));
+ assert_eq!(d.get(&"sleep".into()),Some(&Tag::Int(10)));
+ assert_eq!(work_meal_counter(&mut d,63,1),None);
+ d.insert("meal".into(),Tag::Int(0));
+ assert_eq!(work_meal_counter(&mut d,63,1),Some(64));
+ d.insert("meal".into(),Tag::Int(0));
+ assert_eq!(work_meal_counter(&mut d,384,1),Some(384));
+ assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(3600)));
 }
 
 /// Damage an equipped accessory, removing it when its durability is exhausted.

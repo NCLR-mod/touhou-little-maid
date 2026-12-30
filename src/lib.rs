@@ -662,7 +662,7 @@ impl Hooks for MaidPort {
             // Native charge clock runs at actual one-tick granularity. Only
             // existing ranged sessions, never a full-level scan here.
             maid_animals::breath_tick(host,event.level,&blocked);
-            maid_animals::heal_meal_tick(host,event.level,&blocked,self.heal_particle.get().copied());
+            maid_animals::heal_meal_tick(host,event.level,&blocked,self.heal_particle.get().copied(),self.heart.get().copied());
             melee::tick(host,event.level,&blocked);
             ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
             fishing::tick(host,event.level,&blocked);
@@ -704,17 +704,13 @@ impl Hooks for MaidPort {
             maid_tank::tick(host,event.level,entity);
             maid_inventory::favor_tick(host,entity);
             maid_inventory::sync_armor(host,entity);
-            // Existing affinity meal remains separate from the timed self-heal meal.
+            // Native timed work/self-heal meals share exclusive hand and pack control.
             if owner_id(host,entity.id()).is_some() {
                 let time=event.level.game_time(host).unwrap_or(0);
                 if time%60==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) {maid_inventory::magnet_pickup(host,entity);}
                 if time%100==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) && !active.values().any(|m|m.entity==entity){maid_inventory::wireless_tick(host,entity,event.level);}
-                let ate=time%100==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) && !maid_animals::heal_meal_recent(host,entity,time) && !active.values().any(|m|m.entity==entity) && maid_inventory::eat_from_pack(host,entity);
-                if ate && maid_inventory::favor_apply(host,entity,"meal",1,3600) {
-                    if let (Some(k),Some(p))=(self.heart.get().copied(),entity.position(host)) {
-                        event.level.send_particles(host,&ParticleOptions::simple(k),None,[p[0],p[1]+1.2,p[2]],[0.25,0.2,0.25],0.,1);
-                    }
-                }
+                // Work meals use a real timed hand/pack session below. No
+                // unconditional food deletion or guaranteed favor gain here.
             }
             let pending=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut().and_then(|m|m.remove(&entity.id())).unwrap_or_default();
             for name in pending {
@@ -793,6 +789,10 @@ impl Hooks for MaidPort {
                 ranged_ai::cancel(host,entity);
                 if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
                     combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_follow::forget_beg(entity.id());maid_schedule::wake(host,entity);continue;}
+            }
+            if phase==maid_schedule::Phase::Work&&maid_animals::start_work_meal(host,event.level,entity,owner){
+                maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);
+                fishing::leave(host,entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             // Leisure is the source IDLE activity. Preserve rest and explicit
             // work orders; the basic follow mode may beg when no core task wins.
