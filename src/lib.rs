@@ -5,6 +5,7 @@ mod original_loot;
 mod fairy;
 mod fairy_danmaku;
 mod scarecrow;
+mod snack_cabinet;
 mod gift_box;
 mod shrine;
 mod tombstone;
@@ -539,6 +540,7 @@ impl Hooks for MaidPort {
         rockets::register(registrar);
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
+        let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));

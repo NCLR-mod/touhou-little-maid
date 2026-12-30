@@ -217,7 +217,7 @@ impl ItemActions {
   }
   if n=="wireless_io"{
    if hand!=Hand::Main{return None}
-   if !level.block(h,pos).is_some_and(|b|matches!(b.id(h).as_str(),"minecraft:chest"|"minecraft:trapped_chest"|"minecraft:barrel")){return None}
+   if !level.block(h,pos).is_some_and(|b|matches!(b.id(h).as_str(),"minecraft:chest"|"minecraft:trapped_chest"|"minecraft:barrel"|super::snack_cabinet::ID)){return None}
    let Some(be)=h.block_entity(level,pos)else{return None};
    if be.lock(h).is_some_and(|d|!d.is_empty()){return Some(InteractionResult::Consume)}
    let mut d=sub(h,stack);

@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/snack_cabinet_none.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "cabinet": "touhou_little_maid:block/original_snack_cabinet",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

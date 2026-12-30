@@ -1,0 +1,24 @@
+{
+  "template": "minecraft:barrel",
+  "properties": {
+    "hardness": 2,
+    "explosion_resistance": 3,
+    "occludes": false
+  },
+  "state_properties": {
+    "type": {
+      "type": "enum",
+      "values": [
+        "0",
+        "1",
+        "2"
+      ]
+    }
+  },
+  "default_state": {
+    "facing": "north",
+    "open": "false",
+    "type": "0"
+  },
+  "item": true
+}

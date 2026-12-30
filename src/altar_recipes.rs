@@ -1,6 +1,7 @@
 //! Vanilla-equivalent ingredients and exact costs for already functional registered outputs.
 //! Original TartaricAcid 1.20 data recipe behavior, translated to native item IDs.
 const RECIPES:&[(&str,i32,&[&str])]=&[
+    ("snack_cabinet",10,&["minecraft:barrel","#planks","#planks","#planks","#glass_panes","#glass_panes"]),
     ("scarecrow",20,&["minecraft:hay_block","minecraft:hay_block","minecraft:granite","minecraft:granite","minecraft:redstone","minecraft:redstone"]),
     ("bookshelf",10,&["#planks","#planks","#planks","#planks","minecraft:book","minecraft:diamond"]),
     ("camera",20,&["minecraft:quartz_block","minecraft:quartz_block","minecraft:quartz_block","minecraft:quartz_block","minecraft:obsidian","minecraft:obsidian"]),
@@ -37,6 +38,7 @@ fn matches(need:&str,actual:&str)->bool{
  "#wooden_chest"=>matches!(actual,"minecraft:chest"|"minecraft:trapped_chest"),
  "#fishes"=>matches!(actual,"minecraft:cod"|"minecraft:salmon"|"minecraft:tropical_fish"|"minecraft:pufferfish"),
  "#planks"=>actual.starts_with("minecraft:")&&actual.ends_with("_planks"),
+ "#glass_panes"=>actual=="minecraft:glass_pane"||(actual.starts_with("minecraft:")&&actual.ends_with("_stained_glass_pane")),
  "#wool"=>actual.starts_with("minecraft:")&&actual.ends_with("_wool"),
  _=>need==actual,
  }
@@ -53,7 +55,9 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),29);
+ assert_eq!(RECIPES.len(),30);
+ assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass_pane","minecraft:red_stained_glass_pane"].map(String::from)),Some(("snack_cabinet",10)));
+ assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass","minecraft:glass_pane"].map(String::from)),None);
  assert_eq!(lookup(&["minecraft:furnace".into(),"touhou_little_maid:maid_backpack_middle".into()]),Some(("furnace_backpack",20)));
  assert_eq!(lookup(&["minecraft:diamond".into()]),None);
 }

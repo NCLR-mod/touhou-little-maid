@@ -1,0 +1,76 @@
+{
+  "variants": {
+    "facing=north,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 0
+    },
+    "facing=north,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 0
+    },
+    "facing=north,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 0
+    },
+    "facing=east,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 90
+    },
+    "facing=east,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 90
+    },
+    "facing=east,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 90
+    },
+    "facing=south,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 180
+    },
+    "facing=south,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 180
+    },
+    "facing=south,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 180
+    },
+    "facing=west,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 270
+    },
+    "facing=west,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 270
+    },
+    "facing=west,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 270
+    },
+    "facing=up,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 0
+    },
+    "facing=up,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 0
+    },
+    "facing=up,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 0
+    },
+    "facing=down,type=0": {
+      "model": "touhou_little_maid:block/snack_cabinet_none",
+      "y": 0
+    },
+    "facing=down,type=1": {
+      "model": "touhou_little_maid:block/snack_cabinet_full",
+      "y": 0
+    },
+    "facing=down,type=2": {
+      "model": "touhou_little_maid:block/snack_cabinet_half",
+      "y": 0
+    }
+  }
+}

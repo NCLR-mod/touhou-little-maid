@@ -1108,7 +1108,7 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
   let (Some(x),Some(y),Some(z))=(int_tag(&d,"chest0"),int_tag(&d,"chest1"),int_tag(&d,"chest2"))else{continue};
   let pos=[x,y,z];
   if (0..3).map(|i|(at[i]-pos[i] as f64).powi(2)).sum::<f64>()>1024.{continue}
-  if !level.block(h,pos).is_some_and(|b|matches!(b.id(h).as_str(),"minecraft:chest"|"minecraft:trapped_chest"|"minecraft:barrel")){continue}
+  if !level.block(h,pos).is_some_and(|b|matches!(b.id(h).as_str(),"minecraft:chest"|"minecraft:trapped_chest"|"minecraft:barrel"|super::snack_cabinet::ID)){continue}
   let Some(be)=h.block_entity(level,pos)else{continue};
   if be.lock(h).is_some_and(|n|!n.is_empty()) || be.viewers(h).is_none_or(|v|!v.is_empty()){continue}
   let export=int_tag(&d,"export")==Some(1);
