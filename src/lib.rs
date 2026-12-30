@@ -20,6 +20,7 @@ mod melee;
 mod maid_items;
 mod maid_schedule;
 mod maid_follow;
+mod maid_panic;
 mod maid_inventory;
 mod maid_screen;
 mod maid_work;
@@ -417,9 +418,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_animals::stop_all_breath(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -632,7 +633,7 @@ impl Hooks for MaidPort {
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
-            maid_schedule::forget(event.entity);maid_follow::forget(event.entity);maid_follow::forget_ride(event.entity);maid_follow::forget_beg(event.entity);
+            maid_panic::forget(event.entity);maid_schedule::forget(event.entity);maid_follow::forget(event.entity);maid_follow::forget_ride(event.entity);maid_follow::forget_beg(event.entity);
             self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
             self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&event.entity);
@@ -650,6 +651,7 @@ impl Hooks for MaidPort {
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);extinguishing::tick(host,event.level);
         if ranged_ai::has_active()||fishing::has_active()||melee::has_active()||maid_animals::breath_any(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
+            blocked.extend(maid_panic::active_ids());
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
             // Native charge clock runs at actual one-tick granularity. Only
             // existing ranged sessions, never a full-level scan here.
@@ -752,17 +754,27 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
-            let Some(owner)=owner_id(host,entity.id()) else{maid_follow::stop_beg(host,entity);ranged_ai::cancel(host,entity);continue;};
-            if active.values().any(|m|m.entity==entity) {maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            let Some(owner)=owner_id(host,entity.id()) else{maid_panic::stop(host,entity);maid_follow::stop_beg(host,entity);ranged_ai::cancel(host,entity);continue;};
+            if active.values().any(|m|m.entity==entity) {maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
             if maid_animals::breath_active(entity.id())||maid_animals::start_breath(host,event.level,entity,owner){
-                maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_follow::forget(entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
+                maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_follow::forget(entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             let mut work=maid_inventory::work_mode(host,entity.id());
             let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
             if have<maid_work::required_level(work){
                 let _=maid_inventory::WORK.set(host,Holder::Entity(entity.id()),0);work=0;
+            }
+            // Original panic sensor is creeper-only, before normal work/follow.
+            // Explicit combat and firefighting orders never panic.
+            let panic_restriction=maid_inventory::home(host,entity).or_else(||if phase==maid_schedule::Phase::Leisure{maid_schedule::leisure_center(host,event.level,entity)}else{maid_schedule::work_center(host,event.level,entity)});
+            let attack_order=maid_inventory::attacking(host,entity.id());
+            if maid_panic::tick(host,event.level,entity,work,attack_order,panic_restriction){
+                melee::cancel(entity.id());ranged_ai::cancel(host,entity);fishing::leave(host,entity.id());
+                self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
+                self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
+                continue;
             }
             // Explicit battle orders take precedence over a sleeping/leisure shift
             // when a hostile target is around; resume the shift after combat.

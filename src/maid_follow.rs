@@ -101,7 +101,7 @@ fn safe_block(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
  l.is_loaded(h,p)&&l.block(h,p).is_some_and(|b|!dangerous(&b.id(h))&&
  h.block_in_tag(b,"touhou_little_maid:maid_avoid_block")!=Some(true)&&h.block_in_tag(b,"touhou_little_maid:maid_snack_stand_block")!=Some(true))
 }
-fn destination(h:&dyn ServerHost,l:LevelRef,e:EntityRef,owner:[f64;3],p:[i32;3],allow_water:bool)->Option<[f64;3]>{
+pub(crate) fn destination(h:&dyn ServerHost,l:LevelRef,e:EntityRef,owner:[f64;3],p:[i32;3],allow_water:bool)->Option<[f64;3]>{
  if near_owner(owner,p){return None}
  let at=e.position(h)?;let bb=e.bounding_box(h)?;
  let to=[p[0]as f64+0.5,p[1]as f64,p[2]as f64+0.5];
