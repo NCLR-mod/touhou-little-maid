@@ -426,9 +426,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_board::clear_jobs();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_board::clear_jobs();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -687,10 +687,23 @@ impl Hooks for MaidPort {
         altar::collect_orbs(host,event.level);
         altar::sync_display(host,event.level);
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
+        // Rotate a bounded number of active game menus instead of allowing
+        // many maids' cooperative searches to accumulate in the same update.
+        let mut boards:Vec<_>=active.iter().filter(|(_,m)|m.view==0&&maid_inventory::work_mode(host,m.entity.id())==21).map(|(u,_)|*u).collect();
+        boards.sort_unstable();
+        let count=boards.len();
+        if count!=0{boards.rotate_left((now.div_euclid(10).rem_euclid(count as i64)) as usize);}
+        boards.truncate(2);
         for (uuid,session) in &active {
             if !valid_menu(host,*uuid,*session) {
                 if host.menu(*uuid,session.window).is_some(){host.close_menu(*uuid);}
                 self.menus.lock().unwrap_or_else(|e|e.into_inner()).remove(uuid);
+                continue;
+            }
+            // Resume a durable AI turn only for a currently authorized owner.
+            if boards.contains(uuid) && maid_board::tick(host,session.entity,*uuid){
+                let items=maid_inventory::items(host,session.entity,*uuid,session.page,session.bag_page,session.selected,session.view);
+                let _=host.menu_set_items(*uuid,session.window,items);
                 continue;
             }
             // 好感度在界面外变化时（进食/下棋/死亡），每 100 tick 把数值同步回槽位。
@@ -1003,7 +1016,7 @@ impl Hooks for MaidPort {
               return;
             }
           } else if current_work==21 && event.mode==2 && maid_board::cell_from_wire(index,event.button as i32).is_some() {
-            if let Some(cell)=maid_board::cell_from_wire(index,event.button as i32){let _=maid_board::play(host,id,cell);}
+            if let Some(cell)=maid_board::cell_from_wire(index,event.button as i32){let _=maid_board::play(host,id,cell,self.heart.get().copied());}
           } else if current_work==21 && event.mode==2 && index==maid_inventory::VOICE && event.button==7 {
             let _=maid_board::reset(host,id);
           } else if current_work==21 && event.mode==2 && index==maid_inventory::VOICE && event.button==8 {

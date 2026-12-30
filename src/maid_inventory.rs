@@ -165,7 +165,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   data.insert("bag_capacity".into(),Tag::Int(bag_capacity as i32));
   data.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(host,id)));
   data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));data.insert("rideable".into(),Tag::Int(rideable(host,id) as i32));
-  if work==21 {let (board,wins)=super::maid_board::snapshot(host,id);data.insert("board".into(),Tag::String(board.as_str().into()));data.insert("board_wins".into(),Tag::Int(wins));}
+  if work==21 {let (board,wins,pending,latest)=super::maid_board::snapshot(host,id);data.insert("board".into(),Tag::String(board.as_str().into()));data.insert("board_wins".into(),Tag::Int(wins));data.insert("board_pending".into(),Tag::Int(i32::from(pending)));data.insert("board_latest".into(),Tag::Int(latest));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
   let _=s.set_components([("minecraft:custom_data".into(),Tag::Compound(data))].into());

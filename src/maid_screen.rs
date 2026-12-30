@@ -142,14 +142,17 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
   let cells=status.as_ref().and_then(|s|ItemResource::of(s).value(host,&ComponentId::new("minecraft:custom_data")?)).and_then(|t|match t {Tag::Compound(d)=>match d.get(&"board".into()){Some(Tag::String(v))=>Some(v.to_string_lossy()),_=>None},_=>None}).unwrap_or_else(||".".repeat(super::maid_board::SIZE));
   panel(d,l,[1.,1.,336.,230.]);
   label(d,l,12.,8.,"酒狐 · 五子棋",0xff404040);
-  label(d,l,220.,8.,super::maid_board::result(&cells),0xff404040);
+  let pending=status.as_ref().and_then(|v|inv::status_data(host,v,"board_pending"))==Some(1);
+  let latest=status.as_ref().and_then(|v|inv::status_data(host,v,"board_latest")).and_then(|v|usize::try_from(v).ok()).filter(|i|*i<super::maid_board::SIZE);
+  label(d,l,220.,8.,if pending{"酒狐正在思考"}else{super::maid_board::result(&cells)},0xff404040);
   let wins=status.as_ref().and_then(|v|inv::status_data(host,v,"board_wins")).unwrap_or(0).max(0);
   let rank=super::maid_board::rank(wins);
   label(d,l,8.,48.,&format!("棋力：LV{rank}"),0xff404040);
   label(d,l,8.,62.,&format!("胜局：{}",wins.min(99999)),0xff404040);
   for i in 0..super::maid_board::SIZE {
    let r=board_rect(i);
-   slot(d,l,r,false,l.hit(mouse,r));
+   slot(d,l,r,false,!pending&&l.hit(mouse,r));
+   if latest==Some(i)&&matches!(cells.as_bytes().get(i),Some(b'X'|b'O')){rect(d,l,[r[0]+1.,r[1]+1.,r[2]-2.,r[3]-2.],0xffe9ab39);}
    match cells.as_bytes().get(i) {
     Some(b'X')=>label(d,l,r[0]+2.,r[1]+1.,"●",0xff303030),
     Some(b'O')=>label(d,l,r[0]+2.,r[1]+1.,"●",0xffeeeeee),
