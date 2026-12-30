@@ -421,9 +421,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
-    fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_animals::stop_all_breath(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -589,7 +589,7 @@ impl Hooks for MaidPort {
             && let Some(entity) = host.entity(id)
             && let Some(mob) = host.mob(entity)
         {
-            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());ranged_ai::join(host,entity);
+            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());maid_animals::forget_heal_meal(host,entity.id());ranged_ai::join(host,entity);
             mob.set_persistence_required(host);
             let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
@@ -635,7 +635,7 @@ impl Hooks for MaidPort {
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
         fairy_danmaku::leave(event);if event.kind==fairy::FAIRY{fairy::leave(event.entity);}range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
         if event.kind==MAID {
-            melee::forget(event.entity);maid_animals::cancel_breath(host,event.entity);ranged_ai::leave(host,event.entity);
+            melee::forget(event.entity);maid_animals::cancel_breath(host,event.entity);maid_animals::forget_heal_meal(host,event.entity);ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             if let Some(m)=ACCESSORY_EVENTS.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
             speech::leave(event.entity);
@@ -655,13 +655,14 @@ impl Hooks for MaidPort {
         let HostSide::Server(host)=side else{return;};
         fairy_danmaku::maintain(host,event.level,true);
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);extinguishing::tick(host,event.level);
-        if ranged_ai::has_active()||fishing::has_active()||melee::has_active()||maid_animals::breath_any(){
+        if ranged_ai::has_active()||fishing::has_active()||melee::has_active()||maid_animals::breath_any()||maid_animals::heal_meal_any(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
             blocked.extend(maid_panic::active_ids());
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
             // Native charge clock runs at actual one-tick granularity. Only
             // existing ranged sessions, never a full-level scan here.
             maid_animals::breath_tick(host,event.level,&blocked);
+            maid_animals::heal_meal_tick(host,event.level,&blocked,self.heal_particle.get().copied());
             melee::tick(host,event.level,&blocked);
             ranged_ai::tick(host,event.level,&blocked,self.trail.get().copied());
             fishing::tick(host,event.level,&blocked);
@@ -697,18 +698,18 @@ impl Hooks for MaidPort {
             }
         }
         for entity in entities.iter().copied() {
-            if host.entity(entity.id())!=Some(entity) { melee::forget(entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
+            if host.entity(entity.id())!=Some(entity) { melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
             if host.living(entity).and_then(|l|l.alive(host))!=Some(true){continue;}
             maid_oven::tick(host,event.level,entity.id(),10);
             maid_tank::tick(host,event.level,entity);
             maid_inventory::favor_tick(host,entity);
             maid_inventory::sync_armor(host,entity);
-            // Owned maids eat from their equipped pack every 100 ticks when injured.
+            // Existing affinity meal remains separate from the timed self-heal meal.
             if owner_id(host,entity.id()).is_some() {
                 let time=event.level.game_time(host).unwrap_or(0);
-                if time%60==0 && !maid_animals::breath_active(entity.id()) {maid_inventory::magnet_pickup(host,entity);}
-                if time%100==0 && !maid_animals::breath_active(entity.id()) && !active.values().any(|m|m.entity==entity){maid_inventory::wireless_tick(host,entity,event.level);}
-                let ate=time%100==0 && !maid_animals::breath_active(entity.id()) && maid_inventory::eat_from_pack(host,entity);
+                if time%60==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) {maid_inventory::magnet_pickup(host,entity);}
+                if time%100==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) && !active.values().any(|m|m.entity==entity){maid_inventory::wireless_tick(host,entity,event.level);}
+                let ate=time%100==0 && !maid_animals::breath_active(entity.id()) && !maid_animals::heal_meal_active(entity.id()) && !maid_animals::heal_meal_recent(host,entity,time) && !active.values().any(|m|m.entity==entity) && maid_inventory::eat_from_pack(host,entity);
                 if ate && maid_inventory::favor_apply(host,entity,"meal",1,3600) {
                     if let (Some(k),Some(p))=(self.heart.get().copied(),entity.position(host)) {
                         event.level.send_particles(host,&ParticleOptions::simple(k),None,[p[0],p[1]+1.2,p[2]],[0.25,0.2,0.25],0.,1);
@@ -776,6 +777,10 @@ impl Hooks for MaidPort {
                 self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 continue;
+            }
+            if maid_animals::heal_meal_active(entity.id())||maid_animals::start_heal_meal(host,event.level,entity,owner){
+                maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);
+                fishing::leave(host,entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             // Explicit battle orders take precedence over a sleeping/leisure shift
             // when a hostile target is around; resume the shift after combat.
@@ -893,7 +898,7 @@ impl Hooks for MaidPort {
         let session=self.menus.lock().unwrap_or_else(|e|e.into_inner()).get(&event.uuid).copied();
         let Some(mut session)=session.filter(|s|s.window==event.window)else{return;};
         if !valid_menu(host,event.uuid,session) { host.close_menu(event.uuid);return; }
-        maid_animals::cancel_breath(host,session.entity.id());ranged_ai::cancel(host,session.entity);
+        maid_animals::cancel_breath(host,session.entity.id());maid_animals::cancel_heal_meal(host,session.entity.id());ranged_ai::cancel(host,session.entity);
         let id=session.entity.id();
         if let Ok(index)=usize::try_from(event.slot) {
           // A stale skin-picker session returns to the regular inventory.
@@ -1146,7 +1151,7 @@ impl Hooks for MaidPort {
                 let _=player.action_bar(host,ui("unowned"));
             }
             Some(owner) if owner==player.uuid() && event.hand==Hand::Main=>{
-                maid_animals::cancel_breath(host,entity.id());ranged_ai::cancel(host,entity);
+                maid_animals::cancel_breath(host,entity.id());maid_animals::cancel_heal_meal(host,entity.id());ranged_ai::cancel(host,entity);
                 if maid_items::interact(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::entertain(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::favor_tool(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}

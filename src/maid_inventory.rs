@@ -567,7 +567,9 @@ pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
 }
 /// Eat one food from the equipped backpack, respecting its capacity.
 pub fn eat_from_pack(host:&mut dyn ServerHost,e:EntityRef)->bool{
- if !needs_healing(host,e)&&!meal_ready(host,e){return false}
+ // Injured self-healing now belongs to the real use session, not a
+ // second instantaneous bag deletion/affinity award.
+ if host.living(e).is_none_or(|l|l.health(host).zip(l.max_health(host)).is_none_or(|(hp,max)|super::maid_animals::heal_meal_needed(hp,max)))||!meal_ready(host,e){return false}
  let Ok(mut data)=storage(host,e.id())else{return false};
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  for i in bag_indices(cap) {
