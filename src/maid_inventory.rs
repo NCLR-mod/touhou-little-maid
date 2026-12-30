@@ -551,20 +551,6 @@ pub fn feed_held(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand
  }
  true
 }
-/// 原版娱乐方块：书架 / 电脑 / 键盘，女仆用一下结算 PLAY 好感（+2，冷却 24000）。
-pub fn entertain(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
- let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
- let Some(stack)=place.stack(host)else{return false};
- let id=stack.item().id(host);
- if !matches!(id.as_str(),"touhou_little_maid:computer"|"touhou_little_maid:keyboard"){return false}
- let key=id.rsplit(':').next().unwrap_or("play");
- if !favor_apply(host,e,key,2,24000){return false}
- e.play_sound(host,match id.as_str(){
-  "touhou_little_maid:computer"|"touhou_little_maid:keyboard"=>"minecraft:block.note_block.pling",
-  _=>"minecraft:block.note_block.harp",
- },0.8,1.);
- true
-}
 /// The old meal key is retained as the persistent work-meal cooldown,
 /// including existing saves. Unlike a generic favor award, zero points
 /// also consume the original 3-minute cooldown.

@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/computer.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "computer": "touhou_little_maid:block/original_computer",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

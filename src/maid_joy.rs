@@ -1,11 +1,24 @@
-//! Source BlockBookshelf / BlockJoy / MaidJoyTask / EntitySit, pinned 8a3ac5e9.
-//! A real placed bookshelf and a native one-passenger ephemeral seat. The
+//! Source BlockBookshelf / BlockComputer / BlockKeyboard / BlockJoy / MaidJoyTask / EntitySit, pinned 8a3ac5e9.
+//! Real placed Joy blocks and native one-passenger ephemeral seats. The
 //! persistent dimension-scoped block index substitutes for unavailable POI
 //! queries. No terrain scanning, chunk loading, or virtual interactive item.
 use mod_api::*;
 use std::{collections::{HashMap,HashSet},sync::Mutex};
 use super::{maid_inventory as inv,maid_schedule::Phase};
-pub const ID:&str="touhou_little_maid:bookshelf";
+pub const IDS:[&str;3]=["touhou_little_maid:bookshelf","touhou_little_maid:computer","touhou_little_maid:keyboard"];
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Joy{Bookshelf,Computer,Keyboard}
+impl Joy{
+ fn from_id(id:&str)->Option<Self>{match id {
+  "touhou_little_maid:bookshelf"=>Some(Self::Bookshelf),
+  "touhou_little_maid:computer"=>Some(Self::Computer),
+  "touhou_little_maid:keyboard"=>Some(Self::Keyboard),
+  _=>None
+ }}
+ fn favor_key(self)->&'static str{match self{Self::Bookshelf=>"bookshelf",Self::Computer=>"computer",Self::Keyboard=>"keyboard"}}
+ fn height(self)->f64{match self{Self::Bookshelf=>0.375,Self::Computer=>1.,Self::Keyboard=>0.625}}
+ fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.}}
+}
 pub const KIND:&str="touhou_little_maid:sit";
 const FILE:&str="joy-bookshelves-v1.dat";
 const MAX:usize=16384;
@@ -16,7 +29,7 @@ type Bucket=(u8,i32,i32);
 fn bucket((d,p):Point)->Bucket{(d,p[0].div_euclid(16),p[2].div_euclid(16))}
 #[derive(Default)]struct Index{ready:bool,dirty:bool,revision:u64,entries:HashSet<Point>,buckets:HashMap<Bucket,HashSet<[i32;3]>>,pending:HashMap<Point,bool>}
 static INDEX:Mutex<Option<Index>>=Mutex::new(None);
-#[derive(Clone,Copy)]struct Seat{level:LevelRef,pos:[i32;3],entity:EntityRef,uuid:u128,empty_since:Option<i64>}
+#[derive(Clone,Copy)]struct Seat{level:LevelRef,pos:[i32;3],kind:Joy,yaw:f32,entity:EntityRef,uuid:u128,empty_since:Option<i64>}
 static SEATS:Mutex<Option<Vec<Seat>>>=Mutex::new(None);
 #[derive(Clone,Copy)]struct Goal{uuid:u128,level:LevelRef,pos:[i32;3],last:i64,until:i64}
 static GOALS:Mutex<Option<HashMap<u32,Goal>>>=Mutex::new(None);
@@ -41,7 +54,7 @@ fn pending(p:Point,exists:bool){
  if s.pending.len()<MAX||s.pending.contains_key(&p){s.pending.insert(p,exists);}
 }
 pub fn changed(l:&dyn LevelHost,e:&BlockChangedEvent){
- let Some(d)=dim(e.dimension)else{return};let old=l.state_block(e.old)==Some(ID);let new=l.state_block(e.new)==Some(ID);
+ let Some(d)=dim(e.dimension)else{return};let old=l.state_block(e.old).and_then(Joy::from_id).is_some();let new=l.state_block(e.new).and_then(Joy::from_id).is_some();
  if old!=new{pending((d,[e.pos.x,e.pos.y,e.pos.z]),new)}
 }
 fn sync(h:&mut dyn ServerHost){
@@ -71,18 +84,22 @@ pub fn forget(id:u32){if let Some(g)=lock(&GOALS).as_mut(){g.remove(&id);}}
 fn remember(id:u32,g:Goal){let mut s=lock(&GOALS);let m=s.get_or_insert_with(HashMap::new);if m.len()<256||m.contains_key(&id){m.insert(id,g);}}
 fn prior(id:u32)->Option<Goal>{lock(&GOALS).as_ref().and_then(|m|m.get(&id)).copied()}
 fn center(p:[i32;3])->[f64;3]{p.map(|v|v as f64+0.5)}
-fn seat_position(p:[i32;3])->[f64;3]{[p[0] as f64+0.5,p[1] as f64+0.375,p[2] as f64+0.5]}
+fn seat_position(p:[i32;3],kind:Joy)->[f64;3]{[p[0] as f64+0.5,p[1] as f64+kind.height(),p[2] as f64+0.5]}
 fn sq(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
 fn facing(yaw:f32)->&'static str{
  if !yaw.is_finite(){return "north"}
  match ((yaw.rem_euclid(360.)/90.+0.5).floor() as i32).rem_euclid(4){0=>"north",1=>"east",2=>"south",_=>"west"}
 }
-fn seat_yaw(facing:&str)->Option<f32>{Some(match facing{"north"=>-90.,"east"=>0.,"south"=>90.,"west"=>180.,_=>return None})}
-fn block_yaw(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<f32>{
- if !l.is_loaded(h,p){return None}
- let s=l.block_state(h,p)?;if s.block().id(h)!=ID{return None}
- seat_yaw(s.property(&h.block_states(),"facing").ok().flatten()?)
+fn seat_yaw(kind:Joy,facing:&str)->Option<f32>{
+ let opposite=match facing{"north"=>0.,"east"=>90.,"south"=>180.,"west"=>270.,_=>return None};
+ let angle=(opposite+kind.yaw_offset()).rem_euclid(360.);Some(if angle>180.{angle-360.}else{angle})
 }
+fn block_info(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<(Joy,f32)>{
+ if !l.is_loaded(h,p){return None}
+ let s=l.block_state(h,p)?;let kind=Joy::from_id(&s.block().id(h))?;
+ Some((kind,seat_yaw(kind,s.property(&h.block_states(),"facing").ok().flatten()?)?))
+}
+fn source_matches(h:&dyn Host,s:Seat)->bool{block_info(h,s.level,s.pos)==Some((s.kind,s.yaw))}
 fn valid_seat(h:&dyn Host,s:Seat)->bool{
  h.entity(s.entity.id())==Some(s.entity)&&s.entity.level(h)==Some(s.level)&&s.entity.known_uuid(h)==Some(s.uuid)&&s.entity.kind(h).is_some_and(|k|k.id(h)==KIND)
 }
@@ -102,18 +119,18 @@ pub struct Renderer;
 impl EntityRenderer for Renderer{fn submit(&self,_:&EntityRenderState,_:&mut dyn BlockEntityDrawContext)->Result<(),String>{Ok(())}}
 fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  if passenger.level(h)!=Some(l)||passenger.is_alive(h)!=Some(true)||passenger.vehicle(h).is_some(){return false}
- let Some(yaw)=block_yaw(h,l,p)else{return false};
+ let Some((kind,yaw))=block_info(h,l,p)else{return false};
  if occupied(h,l,p){return false}
  if lock(&SEATS).as_ref().is_some_and(|s|s.len()>=128){return false}
  let Some(pos)=passenger.position(h)else{return false};
  if sq(pos,center(p))>36.{return false}
- let Some(seat)=l.spawn_mob(h,KIND,seat_position(p),SpawnReason::SpawnItemUse)else{return false};
+ let Some(seat)=l.spawn_mob(h,KIND,seat_position(p,kind),SpawnReason::SpawnItemUse)else{return false};
  join(h,seat);
  let ok=(||{
   let u=seat.uuid(h)?;
-  if !seat.set_rotation(h,yaw,0.)||!seat.set_saved(h,false)||!seat.set_no_gravity(h,true)||block_yaw(h,l,p)!=Some(yaw){return None}
+  if !seat.set_rotation(h,yaw,0.)||!seat.set_saved(h,false)||!seat.set_no_gravity(h,true)||block_info(h,l,p)!=Some((kind,yaw)){return None}
   if !passenger.start_riding(h,seat,false)||passenger.vehicle(h)!=Some(seat){return None}
-  Some(Seat{level:l,pos:p,entity:seat,uuid:u,empty_since:None})
+  Some(Seat{level:l,pos:p,kind,yaw,entity:seat,uuid:u,empty_since:None})
  })();
  if let Some(row)=ok{
   let _=passenger.set_rotation(h,yaw,0.);
@@ -144,7 +161,7 @@ pub fn tick_level(h:&mut dyn ServerHost,l:LevelRef,now:i64){
  for mut s in rows.into_iter().filter(|s|s.level==l){
   let mut remove=!valid_seat(h,s);
   if !remove{
-   if block_yaw(h,l,s.pos).is_none(){
+   if !source_matches(h,s){
     // Never keep a mounted carrier once its actual source block is gone.
     if let Some(pass)=s.entity.passengers(h){for p in pass{let _=p.stop_riding(h);}}
     let _=s.entity.discard(h);remove=true;
@@ -174,7 +191,7 @@ fn nearby(s:&Index,d:u8,at:[f64;3],home:Option<[f64;3]>)->Vec<[i32;3]>{
  out
 }
 fn available(h:&dyn ServerHost,l:LevelRef,p:[i32;3],at0:[f64;3],home:Option<[f64;3]>)->bool{
- eligible(p,at0,home)&&block_yaw(h,l,p).is_some()&&!occupied(h,l,p)
+ eligible(p,at0,home)&&block_info(h,l,p).is_some()&&!occupied(h,l,p)
 }
 fn in_reach(h:&dyn Host,l:LevelRef,at:[f64;3],p:[i32;3])->bool{
  sq(at,center(p))<4.&&super::maid_work::reachable(h,l,[at[0],at[1]+1.3,at[2]],p)
@@ -200,9 +217,9 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
  if is_ours(h,e){
   let Some(v)=e.vehicle(h)else{return false};
   let row=lock(&SEATS).as_ref().and_then(|rows|rows.iter().copied().find(|s|s.entity==v&&valid_seat(h,*s)));
-  if let Some(s)=row.filter(|s|block_yaw(h,l,s.pos).is_some()&&inv::home_allows(home,center(s.pos))){
-   forget(e.id());m.stop(h);if let Some(yaw)=block_yaw(h,l,s.pos){let _=e.set_rotation(h,yaw,0.);}
-   if now%20==0{let _=inv::favor_apply(h,e,"bookshelf",2,24000);}
+  if let Some(s)=row.filter(|s|source_matches(h,*s)&&inv::home_allows(home,center(s.pos))){
+   forget(e.id());m.stop(h);let _=e.set_rotation(h,s.yaw,0.);
+   if now%20==0{let _=inv::favor_apply(h,e,s.kind.favor_key(),2,24000);}
    return true
   }
   stop(h,e);return false
@@ -221,16 +238,16 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
  let mut points=points;points.sort_by(|a,b|sq(center(*a),at0).total_cmp(&sq(center(*b),at0)));
  for p in points.into_iter().take(16){
   if !l.is_loaded(h,p){continue}
-  if block_yaw(h,l,p).is_none(){pending((d,p),false);continue}
+  if block_info(h,l,p).is_none(){pending((d,p),false);continue}
   if !available(h,l,p,at0,home){continue}
   if in_reach(h,l,at0,p){m.stop(h);if sit(h,l,p,e){return true}}
   else if move_to(h,l,e,m,p,at0,home){remember(e.id(),Goal{uuid,level:l,pos:p,last:now,until:now.saturating_add(TIMEOUT)});return true}
  }
  false
 }
-pub struct Bookshelf;
+pub struct JoyBlock;
 #[mod_api::horizon_part]
-impl BlockPart for Bookshelf{
+impl BlockPart for JoyBlock{
  fn state_for_placement(&self,l:&dyn LevelHost,e:&mut StateForPlacementEvent<'_>)->Option<Option<BlockState>>{
   Some(l.state_with_property(e.state,"facing",facing(e.context.yaw)))
  }
@@ -242,9 +259,15 @@ impl BlockPart for Bookshelf{
  }
 }
 #[test]fn source_geometry_seat_and_facing(){
- assert_eq!(seat_position([4,64,-6]),[4.5,64.375,-5.5]);
+ let p=[4,64,-6];
+ assert_eq!(seat_position(p,Joy::Bookshelf),[4.5,64.375,-5.5]);
+ assert_eq!(seat_position(p,Joy::Computer),[4.5,65.,-5.5]);
+ assert_eq!(seat_position(p,Joy::Keyboard),[4.5,64.625,-5.5]);
  assert_eq!([0.,90.,180.,270.].map(facing),["north","east","south","west"]);
- assert_eq!(["north","east","south","west"].map(seat_yaw),[Some(-90.),Some(0.),Some(90.),Some(180.)]);
+ let f=["north","east","south","west"];
+ assert_eq!(f.map(|v|seat_yaw(Joy::Bookshelf,v)),[Some(-90.),Some(0.),Some(90.),Some(180.)]);
+ assert_eq!(f.map(|v|seat_yaw(Joy::Computer,v)),[Some(180.),Some(-90.),Some(0.),Some(90.)]);
+ assert_eq!(f.map(|v|seat_yaw(Joy::Keyboard,v)),[Some(0.),Some(90.),Some(180.),Some(-90.)]);
 }
 #[test]fn index_dimension_scope_and_bounds(){
  let points=[(0,[0,64,0]),(1,[0,64,0]),(2,[-30,90,50])].into_iter().collect();assert_eq!(decode(&encode(&points)),Some(points));
@@ -257,4 +280,15 @@ impl BlockPart for Bookshelf{
  let points=[(0,[-1,0,-1]),(1,[-1,0,-1]),(0,[17,0,0]),(0,[0,1,0])];
  let mut state=Index::default();for p in points{state.buckets.entry(bucket(p)).or_default().insert(p.1);}
  let mut near=nearby(&state,0,[0.5;3],None);near.sort_unstable();assert_eq!(near,vec![[-1,0,-1],[0,1,0]]);
+}
+
+#[test]fn original_joy_types_have_independent_favor_keys_and_no_fake_items(){
+ assert_eq!(IDS.map(Joy::from_id),[Some(Joy::Bookshelf),Some(Joy::Computer),Some(Joy::Keyboard)]);
+ assert_eq!([Joy::Bookshelf,Joy::Computer,Joy::Keyboard].map(Joy::favor_key),["bookshelf","computer","keyboard"]);
+ assert_eq!(Joy::from_id("minecraft:paper"),None);
+ assert_eq!(seat_yaw(Joy::Keyboard,"up"),None);
+ // Old v1 files store positions, not types; the block type is validated
+ // against actual loaded block state, so bookmarks survive the upgrade.
+ let old=vec![1,0,0,0,0,0,64,0,0,0,0,0,0,0];
+ assert_eq!(decode(&old),Some([(0,[0,64,0])].into_iter().collect()));
 }

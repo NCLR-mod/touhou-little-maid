@@ -545,7 +545,7 @@ impl Hooks for MaidPort {
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);maid_snack::register(registrar);
-        let bookshelf=registrar.block_key(maid_joy::ID);registrar.block_part(bookshelf,maid_joy::Bookshelf);
+        for id in maid_joy::IDS{let block=registrar.block_key(id);registrar.block_part(block,maid_joy::JoyBlock);}
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
@@ -1182,7 +1182,6 @@ impl Hooks for MaidPort {
             Some(owner) if owner==player.uuid() && event.hand==Hand::Main=>{
                 maid_animals::cancel_breath(host,entity.id());maid_animals::cancel_heal_meal(host,entity.id());ranged_ai::cancel(host,entity);
                 if maid_items::interact(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
-                if maid_inventory::entertain(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::favor_tool(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::apply_jizo(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}
                 if maid_inventory::feed_held(host,entity,player,event.hand){return Some(InteractionResult::SuccessServer);}

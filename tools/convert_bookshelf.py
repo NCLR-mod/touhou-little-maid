@@ -1,7 +1,9 @@
-"""Convert exact TLM 8a3ac5e9 CC BY-NC-SA bookshelf geometry to NCLR OBJ."""
+"""Convert exact TLM 8a3ac5e9 CC BY-NC-SA Joy block geometry to NCLR OBJ."""
 import json,math,hashlib,pathlib,sys
 r=pathlib.Path(__file__).resolve().parents[1]/'assets/touhou_little_maid'
-gpath=r/'docs/original_bookshelf_geometry.json'
+name=sys.argv[1] if len(sys.argv)>1 else 'bookshelf'
+assert name in ('bookshelf','computer','keyboard')
+gpath=r/f'docs/original_{name}_geometry.json'
 g=json.loads(gpath.read_text(encoding='utf-8'))['minecraft:geometry'][0]
 d=g['description'];tw,th=d['texture_width'],d['texture_height']
 bones={b['name']:b for b in g['bones']};assert len(bones)==len(g['bones'])
@@ -19,7 +21,7 @@ def transform(p,c,b):
   if 'rotation' in b:p=rot(p,b['pivot'],b['rotation'])
   b=bones[b['parent']] if 'parent' in b else None
  return (0.5-p[0]/16,p[1]/16,0.5+p[2]/16)
-rows=['o bookshelf','usemtl bookshelf']; i=0;verts=[]
+rows=[f'o {name}',f'usemtl {name}']; i=0;verts=[]
 for b in g['bones']:
  for c in b.get('cubes',[]):
   x,y,z=c['origin'];w,h,d=c['size'];X,Y,Z=x+w,y+h,z+d
@@ -37,7 +39,7 @@ for b in g['bones']:
    for U,V in coords:rows.append('vt %.8f %.8f'%(U/tw,1-V/th))
    rows.append('f '+' '.join(f'{i+j}/{i+j}' for j in (4,3,2,1)));i+=4
 assert i>400
-(r/'models/block/bookshelf.obj').write_text('\n'.join(rows)+'\n',encoding='utf-8',newline='\n')
-(r/'models/block/bookshelf.json').write_text(json.dumps({'loader':'neoforge:obj','model':'touhou_little_maid:models/block/bookshelf.obj','flip_v':True,'shade_quads':False,'textures':{'bookshelf':'touhou_little_maid:block/original_bookshelf','particle':'minecraft:block/oak_planks'}},indent=2)+'\n',encoding='utf-8',newline='\n')
-(r/'blockstates/bookshelf.json').write_text(json.dumps({'variants':{f'facing={f}':{'model':'touhou_little_maid:block/bookshelf','y':y} for f,y in [('north',0),('east',90),('south',180),('west',270)]}},indent=2)+'\n',encoding='utf-8',newline='\n')
+(r/f'models/block/{name}.obj').write_text('\n'.join(rows)+'\n',encoding='utf-8',newline='\n')
+(r/f'models/block/{name}.json').write_text(json.dumps({'loader':'neoforge:obj','model':f'touhou_little_maid:models/block/{name}.obj','flip_v':True,'shade_quads':False,'textures':{name:f'touhou_little_maid:block/original_{name}','particle':'minecraft:block/oak_planks'}},indent=2)+'\n',encoding='utf-8',newline='\n')
+(r/f'blockstates/{name}.json').write_text(json.dumps({'variants':{f'facing={f}':{'model':f'touhou_little_maid:block/{name}','y':y} for f,y in [('north',0),('east',90),('south',180),('west',270)]}},indent=2)+'\n',encoding='utf-8',newline='\n')
 print('bones',len(bones),'cuboids',sum(len(b.get('cubes',[])) for b in bones.values()),'quads',i//4,'bounds',[(round(min(x[k] for x in verts),3),round(max(x[k] for x in verts),3)) for k in range(3)])
