@@ -114,3 +114,7 @@ The mod reads paired Bedrock geometry JSON and PNG files from its owned
 horizon-mod-data/touhou_little_maid/skins/ directory. An optional
 <id>.animation.json provides numerical animation tracks. See
 ysm-importer/本地模型说明.txt. Encrypted .ysm decoding is not integrated.
+
+## 0.1.121 原版灭火任务
+
+- 按原版 MaidExtinguishingTask / EntityExtinguishingAgent (8a3ac5e) 恢复主人着火、自己与附近狼/猫/鹦鹉着火时灭火，主人走近2格，使用实际灭火器扣除原生耐久；60tick灭火剂云，第5tick清除正常火方块与真正生物火焰，缓存火免疫敌对生物每5tick2点魔法伤害。保留现有方块灭火工作。

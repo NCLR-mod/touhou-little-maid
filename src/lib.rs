@@ -29,6 +29,7 @@ mod maid_oven;
 mod maid_tank;
 mod maid_film;
 mod maid_animals;
+mod extinguishing;
 mod maid_board;
 mod speech;
 mod voice_clips;
@@ -415,11 +416,12 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
+        extinguishing::maintain();
         // 客户端写不了控制台，所以把客户端侧的烘焙轨迹和心跳借服务端 tick 打出来：
         // 玩家什么都不用点，日志里就能看到卡在哪一步、客户端 tick 还动不动。
         log::report(host);
@@ -530,7 +532,7 @@ impl Hooks for MaidPort {
     fn loot_table_load(&self,_:&dyn DataLoadContext,event:&mut LootTableLoadEvent<'_>){original_loot::modify(event);}
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         rockets::register(registrar);
-        fishing::register(registrar);
+        fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let _=self.trail.set(registrar.particle_key("minecraft:crit"));
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
@@ -644,7 +646,7 @@ impl Hooks for MaidPort {
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
         fairy_danmaku::maintain(host,event.level,true);
-        range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);
+        range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);extinguishing::tick(host,event.level);
         if ranged_ai::has_active()||fishing::has_active()||melee::has_active(){
             let mut blocked:HashSet<u32>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).values().map(|s|s.entity.id()).collect();
             blocked.extend(self.hurt_pause.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,n)|**n>0).map(|(&id,_)|id));
@@ -774,7 +776,7 @@ impl Hooks for MaidPort {
             if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){mob.move_to(host,center,0.6);continue;}}
 
             if work==22 {fishing::prepare(host,event.level,entity,owner,home);continue;}
-            if work==20 && maid_work::ready(host,entity,work) && entity.fire_ticks(host).is_some_and(|n|n>0) {let _=entity.extinguish_fire(host);}
+            if work==20 && extinguishing::rescue(host,event.level,entity,owner,home){continue;}
             if work==16 && maid_animals::feed_owner(host,event.level,entity,owner,home){continue;}
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
             if work==24 {maid_cook::tick(host,event.level,entity.id(),10);}
