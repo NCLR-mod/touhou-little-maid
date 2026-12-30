@@ -696,8 +696,8 @@ impl Hooks for MaidPort {
             // Owned maids eat from their equipped pack every 100 ticks when injured.
             if owner_id(host,entity.id()).is_some() {
                 let time=event.level.game_time(host).unwrap_or(0);
-                if time%60==0 {maid_inventory::magnet_pickup(host,entity);}
-                if time%100==0 && !active.values().any(|m|m.entity==entity){maid_inventory::wireless_tick(host,entity,event.level);}
+                if time%60==0 && !maid_animals::breath_active(entity.id()) {maid_inventory::magnet_pickup(host,entity);}
+                if time%100==0 && !maid_animals::breath_active(entity.id()) && !active.values().any(|m|m.entity==entity){maid_inventory::wireless_tick(host,entity,event.level);}
                 let ate=time%100==0 && !maid_animals::breath_active(entity.id()) && maid_inventory::eat_from_pack(host,entity);
                 if ate && maid_inventory::favor_apply(host,entity,"meal",1,3600) {
                     if let (Some(k),Some(p))=(self.heart.get().copied(),entity.position(host)) {
