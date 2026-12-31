@@ -10,6 +10,7 @@ const RECIPES:&[(&str,i32,&[&str])]=&[
     ("drown_protect_bauble",20,&["minecraft:nether_wart","minecraft:lime_dye","#fishes","#fishes","#fishes","#fishes"]),
     ("ender_chest_backpack",20,&["touhou_little_maid:maid_backpack_middle","minecraft:ender_chest"]),
     ("explosion_protect_bauble",20,&["minecraft:nether_wart","minecraft:orange_dye","minecraft:obsidian","minecraft:obsidian","minecraft:obsidian","minecraft:obsidian"]),
+    ("picnic_basket",20,&["#wooden_chest","minecraft:bamboo","minecraft:bamboo","minecraft:bamboo","minecraft:bamboo","#wool_carpets"]),
     ("gomoku",10,&["#planks","#planks","#planks","minecraft:black_dye","minecraft:white_dye","minecraft:diamond"]),
     ("extinguisher",20,&["minecraft:clay_ball","minecraft:clay_ball","minecraft:clay_ball","minecraft:clay_ball","minecraft:iron_ingot","minecraft:red_dye"]),
     ("fall_protect_bauble",20,&["minecraft:nether_wart","minecraft:yellow_dye","minecraft:feather","minecraft:feather","minecraft:feather","minecraft:feather"]),
@@ -40,6 +41,7 @@ fn matches(need:&str,actual:&str)->bool{
  "#fishes"=>matches!(actual,"minecraft:cod"|"minecraft:salmon"|"minecraft:tropical_fish"|"minecraft:pufferfish"),
  "#planks"=>actual.starts_with("minecraft:")&&actual.ends_with("_planks"),
  "#glass_panes"=>actual=="minecraft:glass_pane"||(actual.starts_with("minecraft:")&&actual.ends_with("_stained_glass_pane")),
+ "#wool_carpets"=>actual.starts_with("minecraft:")&&actual.ends_with("_carpet")&&actual!="minecraft:moss_carpet"&&actual!="minecraft:pale_moss_carpet",
  "#wool"=>actual.starts_with("minecraft:")&&actual.ends_with("_wool"),
  _=>need==actual,
  }
@@ -56,9 +58,10 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),31);
+ assert_eq!(RECIPES.len(),32);
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass_pane","minecraft:red_stained_glass_pane"].map(String::from)),Some(("snack_cabinet",10)));
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass","minecraft:glass_pane"].map(String::from)),None);
  assert_eq!(lookup(&["minecraft:furnace".into(),"touhou_little_maid:maid_backpack_middle".into()]),Some(("furnace_backpack",20)));
+ assert_eq!(lookup(&["minecraft:chest","minecraft:bamboo","minecraft:bamboo","minecraft:bamboo","minecraft:bamboo","minecraft:red_carpet"].map(String::from)),Some(("picnic_basket",20)));
  assert_eq!(lookup(&["minecraft:diamond".into()]),None);
 }

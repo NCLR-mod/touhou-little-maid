@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/picnic_cake.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "picnic_cake": "touhou_little_maid:block/original_picnic_mat",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

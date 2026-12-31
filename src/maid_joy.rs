@@ -7,20 +7,21 @@ use std::{collections::{HashMap,HashSet},sync::Mutex};
 use super::{maid_inventory as inv,maid_schedule::Phase};
 pub const IDS:[&str;3]=["touhou_little_maid:bookshelf","touhou_little_maid:computer","touhou_little_maid:keyboard"];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Joy{Bookshelf,Computer,Keyboard,Gomoku}
+pub(crate) enum Joy{Bookshelf,Computer,Keyboard,Gomoku,Picnic}
 impl Joy{
- fn wire(self)->i32{match self{Self::Bookshelf=>1,Self::Computer=>2,Self::Keyboard=>3,Self::Gomoku=>4}}
- fn from_wire(v:i32)->Option<Self>{match v{1=>Some(Self::Bookshelf),2=>Some(Self::Computer),3=>Some(Self::Keyboard),4=>Some(Self::Gomoku),_=>None}}
+ fn wire(self)->i32{match self{Self::Bookshelf=>1,Self::Computer=>2,Self::Keyboard=>3,Self::Gomoku=>4,Self::Picnic=>5}}
+ fn from_wire(v:i32)->Option<Self>{match v{1=>Some(Self::Bookshelf),2=>Some(Self::Computer),3=>Some(Self::Keyboard),4=>Some(Self::Gomoku),5=>Some(Self::Picnic),_=>None}}
  fn from_id(id:&str)->Option<Self>{match id {
   "touhou_little_maid:bookshelf"=>Some(Self::Bookshelf),
   "touhou_little_maid:computer"=>Some(Self::Computer),
   "touhou_little_maid:keyboard"=>Some(Self::Keyboard),
   super::physical_gomoku::ID=>Some(Self::Gomoku),
+  super::physical_picnic::ID=>Some(Self::Picnic),
   _=>None
  }}
- fn favor_key(self)->&'static str{match self{Self::Bookshelf=>"bookshelf",Self::Computer=>"computer",Self::Keyboard=>"keyboard",Self::Gomoku=>"gomoku"}}
- fn height(self)->f64{match self{Self::Bookshelf=>0.375,Self::Computer=>1.,Self::Keyboard=>0.625,Self::Gomoku=>0.1}}
- fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.,Self::Gomoku=>90.}}
+ fn favor_key(self)->&'static str{match self{Self::Bookshelf=>"bookshelf",Self::Computer=>"computer",Self::Keyboard=>"keyboard",Self::Gomoku=>"gomoku",Self::Picnic=>"on_home_meal"}}
+ fn height(self)->f64{match self{Self::Bookshelf=>0.375,Self::Computer=>1.,Self::Keyboard=>0.625,Self::Gomoku=>0.1,Self::Picnic=>0.0625}}
+ fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.,Self::Gomoku=>90.,Self::Picnic=>0.}}
 }
 pub const KIND:&str="touhou_little_maid:sit";
 // Original EntitySit carries its source SIT_TYPE in tracked entity data.
@@ -49,7 +50,7 @@ type Bucket=(u8,i32,i32);
 fn bucket((d,p):Point)->Bucket{(d,p[0].div_euclid(16),p[2].div_euclid(16))}
 #[derive(Default)]struct Index{ready:bool,dirty:bool,revision:u64,entries:HashSet<Point>,buckets:HashMap<Bucket,HashSet<[i32;3]>>,pending:HashMap<Point,bool>}
 static INDEX:Mutex<Option<Index>>=Mutex::new(None);
-#[derive(Clone,Copy)]struct Seat{level:LevelRef,pos:[i32;3],kind:Joy,yaw:f32,entity:EntityRef,uuid:u128,empty_since:Option<i64>}
+#[derive(Clone,Copy)]struct Seat{level:LevelRef,pos:[i32;3],kind:Joy,yaw:f32,slot:u8,entity:EntityRef,uuid:u128,empty_since:Option<i64>}
 static SEATS:Mutex<Option<Vec<Seat>>>=Mutex::new(None);
 #[derive(Clone,Copy)]struct Goal{uuid:u128,level:LevelRef,pos:[i32;3],last:i64,until:i64}
 static GOALS:Mutex<Option<HashMap<u32,Goal>>>=Mutex::new(None);
@@ -123,16 +124,33 @@ fn block_info(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<(Joy,f32)>{
  if !l.is_loaded(h,p){return None}
  let s=l.block_state(h,p)?;let kind=Joy::from_id(&s.block().id(h))?;
  if kind==Joy::Gomoku&&!super::physical_gomoku::intact(h,l,p){return None}
+ if kind==Joy::Picnic&&!super::physical_picnic::intact(h,l,p){return None}
  Some((kind,seat_yaw(kind,s.property(&h.block_states(),"facing").ok().flatten()?)?))
 }
-fn source_matches(h:&dyn Host,s:Seat)->bool{block_info(h,s.level,s.pos)==Some((s.kind,s.yaw))}
+fn source_matches(h:&dyn Host,s:Seat)->bool{
+ let Some((kind,yaw))=block_info(h,s.level,s.pos)else{return false};
+ kind==s.kind&&if kind==Joy::Picnic{picnic_seat(s.pos,s.slot).is_some_and(|(_,y)|y==s.yaw)}else{yaw==s.yaw}
+}
 fn valid_seat(h:&dyn Host,s:Seat)->bool{
  h.entity(s.entity.id())==Some(s.entity)&&s.entity.level(h)==Some(s.level)&&s.entity.known_uuid(h)==Some(s.uuid)&&s.entity.kind(h).is_some_and(|k|k.id(h)==KIND)
 }
 fn at(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<Seat>{
  lock(&SEATS).as_ref()?.iter().copied().find(|s|s.level==l&&s.pos==p&&valid_seat(h,*s))
 }
-fn occupied(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{at(h,l,p).is_some()}
+fn picnic_seat(p:[i32;3],slot:u8)->Option<([f64;3],f32)>{
+ let [x,z,yaw]=*[[2.,2.,135.],[-1.,2.,225.],[-1.,-1.,-45.],[2.,-1.,45.]].get(slot as usize)?;
+ Some(([p[0] as f64+x,p[1] as f64+0.0625,p[2] as f64+z],yaw as f32))
+}
+fn free_picnic(h:&dyn Host,l:LevelRef,p:[i32;3])->Vec<(u8,[f64;3],f32)>{
+ let mut used=[false;4];
+ if let Some(seats)=lock(&SEATS).as_ref(){
+  for s in seats.iter().copied().filter(|s|s.level==l&&s.pos==p&&s.kind==Joy::Picnic&&valid_seat(h,*s)){if let Some(k)=used.get_mut(s.slot as usize){*k=true;}}
+ }
+ (0..4).filter(|&i|!used[i as usize]).filter_map(|i|picnic_seat(p,i).map(|(q,y)|(i,q,y))).collect()
+}
+fn occupied(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
+ if block_info(h,l,p).is_some_and(|(k,_)|k==Joy::Picnic){free_picnic(h,l,p).is_empty()}else{at(h,l,p).is_some()}
+}
 fn is_ours(h:&dyn Host,e:EntityRef)->bool{
  e.vehicle(h).is_some_and(|v|v.kind(h).is_some_and(|k|k.id(h)==KIND))
 }
@@ -150,13 +168,25 @@ pub struct Renderer;
 impl EntityRenderer for Renderer{fn submit(&self,_:&EntityRenderState,_:&mut dyn BlockEntityDrawContext)->Result<(),String>{Ok(())}}
 fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  if passenger.level(h)!=Some(l)||passenger.is_alive(h)!=Some(true)||passenger.vehicle(h).is_some(){return false}
- let Some((kind,yaw))=block_info(h,l,p)else{return false};
+ let Some((kind,mut yaw))=block_info(h,l,p)else{return false};
  if occupied(h,l,p){return false}
  if lock(&SEATS).as_ref().is_some_and(|s|s.len()>=128){return false}
  let Some(pos)=passenger.position(h)else{return false};
  if sq(pos,center(p))>36.{return false}
- let target=actual_seat(p,kind,yaw);
- if kind==Joy::Gomoku{
+ let mut slot=0;
+ let mut target=actual_seat(p,kind,yaw);
+ if kind==Joy::Picnic{
+  let Some(bb)=passenger.bounding_box(h)else{return false};
+  let mut seats=free_picnic(h,l,p);
+  seats.sort_by(|a,b|sq(pos,a.1).total_cmp(&sq(pos,b.1)));
+  let Some((i,q,y))=seats.into_iter().find(|(_,q,_)|{
+   let lo:[f64;3]=std::array::from_fn(|i|bb[0][i]-pos[i]+q[i]);
+   let hi:[f64;3]=std::array::from_fn(|i|bb[1][i]-pos[i]+q[i]);
+   sq(pos,*q)<4.&&l.has_collisions(h,[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]])==Some(false)
+  })else{return false};
+  slot=i;target=q;yaw=y;
+ }
+ if matches!(kind,Joy::Gomoku|Joy::Picnic){
   if !passenger.kind(h).is_some_and(|k|k.id(h)==super::MAID){return false}
   let Some(bb)=passenger.bounding_box(h)else{return false};
   let low: [f64;3]=std::array::from_fn(|i|bb[0][i]-pos[i]+target[i]);
@@ -167,10 +197,10 @@ fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  join(h,seat);
  let ok=(||{
   let u=seat.uuid(h)?;
-  if !seat.set_rotation(h,yaw,0.)||!seat.set_saved(h,false)||!seat.set_no_gravity(h,true)||block_info(h,l,p)!=Some((kind,yaw)){return None}
+  if !seat.set_rotation(h,yaw,0.)||!seat.set_saved(h,false)||!seat.set_no_gravity(h,true)||block_info(h,l,p).is_none_or(|(k,y)|k!=kind||(kind!=Joy::Picnic&&y!=yaw)){return None}
   if !passenger.start_riding(h,seat,false)||passenger.vehicle(h)!=Some(seat){return None}
   let _=JOY_KIND.set(h,Holder::Entity(seat.id()),kind.wire());
-  Some(Seat{level:l,pos:p,kind,yaw,entity:seat,uuid:u,empty_since:None})
+  Some(Seat{level:l,pos:p,kind,yaw,slot,entity:seat,uuid:u,empty_since:None})
  })();
  if let Some(row)=ok{
   let _=passenger.set_rotation(h,yaw,0.);
@@ -234,12 +264,13 @@ fn available(h:&dyn ServerHost,l:LevelRef,p:[i32;3],at0:[f64;3],home:Option<[f64
  eligible(p,at0,home)&&block_info(h,l,p).is_some()&&!occupied(h,l,p)
 }
 fn in_reach(h:&dyn Host,l:LevelRef,at:[f64;3],p:[i32;3])->bool{
+ if block_info(h,l,p).is_some_and(|(k,_)|k==Joy::Picnic){return free_picnic(h,l,p).iter().any(|(_,q,_)|sq(at,*q)<4.)}
  if let Some((Joy::Gomoku,yaw))=block_info(h,l,p){let target=actual_seat(p,Joy::Gomoku,yaw);return sq(at,target)<4.}
  sq(at,center(p))<4.&&super::maid_work::reachable(h,l,[at[0],at[1]+1.3,at[2]],p)
 }
 fn move_to(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,m:MobRef,p:[i32;3],at:[f64;3],home:Option<[f64;3]>)->bool{
  let mut pts=Vec::new();
- let radius=if block_info(h,l,p).is_some_and(|(kind,_)|kind==Joy::Gomoku){2}else{1};
+ let radius=if block_info(h,l,p).is_some_and(|(kind,_)|matches!(kind,Joy::Gomoku|Joy::Picnic)){2}else{1};
  for dy in -1..=1{for dx in -radius..=radius{for dz in -radius..=radius{
   let q=[p[0].saturating_add(dx),p[1].saturating_add(dy),p[2].saturating_add(dz)];
   if let Some(to)=super::maid_follow::safe_destination(h,l,e,q,false){
@@ -261,7 +292,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
   let row=lock(&SEATS).as_ref().and_then(|rows|rows.iter().copied().find(|s|s.entity==v&&valid_seat(h,*s)));
   if let Some(s)=row.filter(|s|source_matches(h,*s)&&inv::home_allows(home,center(s.pos))){
    forget(e.id());m.stop(h);let _=e.set_rotation(h,s.yaw,0.);
-   if now%20==0&&s.kind!=Joy::Gomoku{let _=inv::favor_apply(h,e,s.kind.favor_key(),2,24000);}
+   if now%20==0&&s.kind!=Joy::Gomoku{let _=inv::favor_apply(h,e,s.kind.favor_key(),if s.kind==Joy::Picnic{1}else{2},24000);}
    return true
   }
   stop(h,e);return false
@@ -340,5 +371,14 @@ impl BlockPart for JoyBlock{
  assert_eq!(Joy::from_wire(0),None);assert_eq!(Joy::from_wire(4),Some(Joy::Gomoku));assert_eq!(Joy::from_wire(-1),None);
  let codec=JOY_KIND.codec.as_ref().unwrap();
  for v in 0..5{assert_eq!((codec.decode)(&(codec.encode)(&v).unwrap()).unwrap(),v);}
- assert!((codec.decode)(&[("kind".into(),Tag::Int(5))].into()).is_err());
+ assert_eq!((codec.decode)(&[("kind".into(),Tag::Int(5))].into()).unwrap(),5);
+ assert!((codec.decode)(&[("kind".into(),Tag::Int(6))].into()).is_err());
+}
+
+#[test]fn original_picnic_four_independent_seats(){
+ let c=[3,64,-8];
+ let q:[([f64;3],f32);4]=std::array::from_fn(|i|picnic_seat(c,i as u8).unwrap());
+ assert_eq!(q.map(|(p,_)|p),[[5.,64.0625,-6.],[2.,64.0625,-6.],[2.,64.0625,-9.],[5.,64.0625,-9.]]);
+ assert_eq!(q.map(|(_,y)|y),[135.,225.,-45.,45.]);assert!(picnic_seat(c,4).is_none());
+ assert_eq!(Joy::from_wire(5),Some(Joy::Picnic));
 }

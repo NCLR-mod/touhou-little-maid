@@ -1,0 +1,292 @@
+{
+  "variants": {
+    "facing=north,part=p00": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p10": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p20": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p30": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p40": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p01": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p11": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p21": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p31": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p41": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p02": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p12": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p32": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p42": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p03": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p13": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p23": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p33": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p43": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p04": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p14": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p24": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p34": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=north,part=p44": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p00": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p10": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p20": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p30": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p40": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p01": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p11": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p21": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p31": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p41": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p02": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p12": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p32": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p42": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p03": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p13": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p23": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p33": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p43": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p04": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p14": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p24": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p34": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=east,part=p44": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p00": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p10": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p20": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p30": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p40": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p01": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p11": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p21": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p31": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p41": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p02": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p12": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p32": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p42": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p03": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p13": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p23": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p33": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p43": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p04": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p14": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p24": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p34": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=south,part=p44": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p00": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p10": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p20": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p30": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p40": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p01": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p11": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p21": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p31": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p41": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p02": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p12": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p32": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p42": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p03": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p13": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p23": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p33": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p43": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p04": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p14": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p24": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p34": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    },
+    "facing=west,part=p44": {
+      "model": "touhou_little_maid:block/gomoku_empty"
+    }
+  }
+}

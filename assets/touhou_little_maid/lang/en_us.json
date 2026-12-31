@@ -1267,5 +1267,7 @@
   "nclr.touhou_little_maid.quick_transfer": "Quick",
   "nclr.touhou_little_maid.quick_transfer_tip": "Toggle quick transfer. Tap an item in the maid local bag or your inventory; Shift-click works too. Use normal clicks for ender storage.",
   "nclr.touhou_little_maid.quick_full": "No space in the destination inventory.",
-  "block.touhou_little_maid.gomoku_part": "Gomoku board part"
+  "block.touhou_little_maid.gomoku_part": "Gomoku board part",
+  "item.touhou_little_maid.picnic_basket": "Picnic Basket",
+  "block.touhou_little_maid.picnic_mat_part": "Picnic Mat"
 }

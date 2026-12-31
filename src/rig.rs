@@ -102,12 +102,12 @@ fn evaluate_clip(clip:&Clip,time:f32)->Frame {
     pose
 }
 fn joy_frame(kind:Joy,time:f32)->Frame{
-    if kind==Joy::Gomoku{let mut frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;return frame;}
+    if matches!(kind,Joy::Gomoku|Joy::Picnic){let mut frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;return frame;}
     let (clip,sines)=match kind{
         Joy::Bookshelf=>(&joy_data::BOOKSHELF,joy_data::BOOKSHELF_SINES),
         Joy::Computer=>(&joy_data::COMPUTER,joy_data::COMPUTER_SINES),
         Joy::Keyboard=>(&joy_data::KEYBOARD,joy_data::KEYBOARD_SINES),
-        Joy::Gomoku=>unreachable!(),
+        Joy::Gomoku|Joy::Picnic=>unreachable!(),
     };
     let mut frame=evaluate_clip(clip,time);
     let t=time.rem_euclid(clip.length);
