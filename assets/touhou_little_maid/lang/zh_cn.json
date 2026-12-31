@@ -1280,5 +1280,8 @@
   "nclr.touhou_little_maid.fox_scroll_entry_distance": "%s | %s | %s, %s, %s（约 %s 格，最后记录）",
   "nclr.touhou_little_maid.fox_scroll_empty": "暂未记录你拥有的目标位置。",
   "nclr.touhou_little_maid.fox_scroll_unavailable": "暂时无法读取位置记录，未覆盖旧存档。",
-  "nclr.touhou_little_maid.fox_scroll_next": "潜行右键卷轴查看下一页。"
+  "nclr.touhou_little_maid.fox_scroll_next": "潜行右键卷轴查看下一页。",
+  "nclr.touhou_little_maid.fox_scroll_saved": "已记录追踪位置",
+  "nclr.touhou_little_maid.fox_scroll_tip_dim": "维度：%s",
+  "nclr.touhou_little_maid.fox_scroll_tip_pos": "坐标：[%s]"
 }

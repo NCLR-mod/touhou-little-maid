@@ -1280,5 +1280,8 @@
   "nclr.touhou_little_maid.fox_scroll_entry_distance": "%s | %s | %s, %s, %s (~%s blocks; last known)",
   "nclr.touhou_little_maid.fox_scroll_empty": "No recorded locations yet. Records belong only to you.",
   "nclr.touhou_little_maid.fox_scroll_unavailable": "Location records unavailable; the previous save has not been overwritten.",
-  "nclr.touhou_little_maid.fox_scroll_next": "Sneak and use the scroll to view the next page."
+  "nclr.touhou_little_maid.fox_scroll_next": "Sneak and use the scroll to view the next page.",
+  "nclr.touhou_little_maid.fox_scroll_saved": "Tracking location recorded",
+  "nclr.touhou_little_maid.fox_scroll_tip_dim": "Dimension: %s",
+  "nclr.touhou_little_maid.fox_scroll_tip_pos": "Position: [%s]"
 }

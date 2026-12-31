@@ -1,5 +1,5 @@
  //! Original two fox scrolls. World-scoped durable last-seen index, no chunk loading.
- //! The NCLR first pass is an owner-only paged chat list, not the original selection GUI.
+ //! Owner-only original selection UI, with a compatible paged chat fallback.
 use mod_api::*;
 use std::{collections::{BTreeMap,HashMap},sync::Mutex};
 const FILE:&str="fox-scroll-index-v1.dat";
@@ -10,13 +10,13 @@ const MAGIC:&[u8;4]=b"FSX1";
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
 pub(crate) enum Kind{Maid,Grave}
 impl Kind{
- fn from_item(id:&str)->Option<Self>{match id{"touhou_little_maid:red_fox_scroll"=>Some(Self::Maid),"touhou_little_maid:white_fox_scroll"=>Some(Self::Grave),_=>None}}
- fn byte(self)->u8{match self{Self::Maid=>0,Self::Grave=>1}}
- fn from_byte(v:u8)->Option<Self>{match v{0=>Some(Self::Maid),1=>Some(Self::Grave),_=>None}}
+ pub(crate) fn from_item(id:&str)->Option<Self>{match id{"touhou_little_maid:red_fox_scroll"=>Some(Self::Maid),"touhou_little_maid:white_fox_scroll"=>Some(Self::Grave),_=>None}}
+ pub(crate) fn byte(self)->u8{match self{Self::Maid=>0,Self::Grave=>1}}
+ pub(crate) fn from_byte(v:u8)->Option<Self>{match v{0=>Some(Self::Maid),1=>Some(Self::Grave),_=>None}}
 }
-type Key=(Kind,u128);
+pub(crate) type Key=(Kind,u128);
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct Record{owner:u128,dim:String,pos:[i32;3],name:String,seen:i64}
+pub(crate) struct Record{pub owner:u128,pub dim:String,pub pos:[i32;3],pub name:String,pub seen:i64}
 #[derive(Default)]struct Index{entries:BTreeMap<Key,Record>,dirty:bool,revision:u64,pages:HashMap<(u128,Kind),usize>}
 static INDEX:Mutex<Option<Index>>=Mutex::new(None);
 static UNAVAILABLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
@@ -63,7 +63,7 @@ fn put(s:&mut Index,k:Key,r:Record){
  s.entries.insert(k,r);s.dirty=true;s.revision=s.revision.wrapping_add(1);
 }
 fn remove(s:&mut Index,k:Key){if s.entries.remove(&k).is_some(){s.dirty=true;s.revision=s.revision.wrapping_add(1);}}
-pub(crate) fn reset(){*lock()=None;UNAVAILABLE.store(false,std::sync::atomic::Ordering::Relaxed);}
+pub(crate) fn reset(){super::fox_scroll_ui::reset_server();*lock()=None;UNAVAILABLE.store(false,std::sync::atomic::Ordering::Relaxed);}
 pub(crate) fn flush(h:&dyn ServerHost){
  let (bytes,rev)={let g=lock();let Some(s)=g.as_ref().filter(|s|s.dirty)else{return};(encode(&s.entries),s.revision)};
  let Ok(path)=ConfigPath::new(FILE)else{return};
@@ -97,6 +97,13 @@ fn list(s:&Index,owner:u128,kind:Kind)->Vec<Record>{
  let mut rows:Vec<_>=s.entries.iter().filter(|((k,_),r)|*k==kind&&r.owner==owner).map(|(_,r)|r.clone()).collect();
  rows.sort_by(|a,b|a.dim.cmp(&b.dim).then_with(||b.seen.cmp(&a.seen)).then_with(||a.name.cmp(&b.name)).then_with(||a.pos.cmp(&b.pos)));rows
 }
+pub(crate) fn owned(h:&dyn ServerHost,owner:u128,kind:Kind)->Option<Vec<(Key,Record)>>{
+ if !ensure(h){return None}
+ let g=lock();let s=g.as_ref()?;
+ let mut rows:Vec<_>=s.entries.iter().filter(|((k,_),r)|*k==kind&&r.owner==owner).map(|(k,r)|(*k,r.clone())).collect();
+ rows.sort_by(|a,b|a.1.dim.cmp(&b.1.dim).then_with(||b.1.seen.cmp(&a.1.seen)).then_with(||a.1.name.cmp(&b.1.name)).then_with(||a.1.pos.cmp(&b.1.pos)).then_with(||a.0.cmp(&b.0)));
+ Some(rows)
+}
 fn page(s:&mut Index,owner:u128,kind:Kind,count:usize,next:bool)->(usize,usize){
  let total=count.div_ceil(PAGE).max(1);if s.pages.len()>=512&&!s.pages.contains_key(&(owner,kind)){s.pages.clear();}
  let k=s.pages.entry((owner,kind)).or_default();*k=if next{(*k+1)%total}else{0};(*k,total)
@@ -112,6 +119,8 @@ impl ItemPart for Scroll{
   if Kind::from_item(&event.stack.item().id(h))!=Some(self.0){return None}
   let p=h.player(event.player)?;if p.is_fake(h)!=Some(false)||p.is_spectator(h)!=Some(false){return None}
   if !ensure(h){let _=p.action_bar(h,super::ui("fox_scroll_unavailable"));return Some(InteractionResult::Consume)}
+  if let Some(rows)=owned(h,p.uuid(),self.0){if super::fox_scroll_ui::open(h,p,self.0,&event.stack,&rows){return Some(InteractionResult::SuccessServer);}}
+  // Optional payload unavailable: retain the previous compatible private chat fallback.
   let next=p.entity().is_shift_key_down(h)==Some(true);
   let (rows,n,total)={let mut g=lock();let s=g.as_mut()?;let rows=list(s,p.uuid(),self.0);let (n,total)=page(s,p.uuid(),self.0,rows.len(),next);(rows,n,total)};
   let _=p.tell(h,tr(if self.0==Kind::Maid{"fox_scroll_red_header"}else{"fox_scroll_white_header"},vec![literal(rows.len()),literal(n+1),literal(total)]));

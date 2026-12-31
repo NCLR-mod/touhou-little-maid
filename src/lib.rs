@@ -25,6 +25,7 @@ mod maid_items;
 mod maid_schedule;
 mod maid_follow;
 mod fox_scroll;
+mod fox_scroll_ui;
 mod maid_panic;
 mod maid_swim;
 mod maid_recovery;
@@ -437,6 +438,8 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
+    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();}
+    fn player_logged_out(&self,_:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){fox_scroll_ui::forget_player(event.player);}
     fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
     fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
@@ -467,6 +470,7 @@ impl Hooks for MaidPort {
             refresh_model(host);
             if trace { log::crumb(host, &format!("T{n} refresh ok={}", model_handle().is_some())); }
         }
+        fox_scroll_ui::tick(host);
         maid_screen::tick(host);
         altar::client_tick(host);
         fairy::client_tick(host);
@@ -556,6 +560,7 @@ impl Hooks for MaidPort {
         physical_gomoku::register(registrar);
         physical_picnic::register(registrar);
         fox_scroll::register(registrar);
+        fox_scroll_ui::register(registrar);
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);maid_snack::register(registrar);
@@ -1141,23 +1146,24 @@ impl Hooks for MaidPort {
     }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
         maid_items::tooltip(host,event.stack,event.lines);
+        fox_scroll_ui::tooltip(host,event.stack,event.lines);
         if event.stack.item().id(host)==scarecrow::ID{event.lines.push((Text::literal("阻止周围48格内生成女仆妖精（97×97方形范围）"),0xffaaaaaa));}
         if event.stack.item().id(host).ends_with(":film"){maid_film::tooltip(host,event.stack,event.lines);}
         let id=event.stack.item().id(host);
-        if id.starts_with("touhou_little_maid:")&&!matches!(id.as_str(),"touhou_little_maid:wireless_io"|"touhou_little_maid:scarecrow"|"touhou_little_maid:servant_bell"|"touhou_little_maid:trumpet"|"touhou_little_maid:camera"|"touhou_little_maid:photo"|"touhou_little_maid:smart_slab_init"|"touhou_little_maid:smart_slab_empty"|"touhou_little_maid:kappa_compass"|"touhou_little_maid:entity_id_copy"|"touhou_little_maid:extinguisher"|"touhou_little_maid:maid_egg"|"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big"|"touhou_little_maid:mute_bauble"|"touhou_little_maid:substitute_jizo"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:favorability_tool_add"|"touhou_little_maid:favorability_tool_reduce"|"touhou_little_maid:favorability_tool_full"){
+        if id.starts_with("touhou_little_maid:")&&!matches!(id.as_str(),"touhou_little_maid:red_fox_scroll"|"touhou_little_maid:white_fox_scroll"|"touhou_little_maid:wireless_io"|"touhou_little_maid:scarecrow"|"touhou_little_maid:servant_bell"|"touhou_little_maid:trumpet"|"touhou_little_maid:camera"|"touhou_little_maid:photo"|"touhou_little_maid:smart_slab_init"|"touhou_little_maid:smart_slab_empty"|"touhou_little_maid:kappa_compass"|"touhou_little_maid:entity_id_copy"|"touhou_little_maid:extinguisher"|"touhou_little_maid:maid_egg"|"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big"|"touhou_little_maid:mute_bauble"|"touhou_little_maid:substitute_jizo"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:favorability_tool_add"|"touhou_little_maid:favorability_tool_reduce"|"touhou_little_maid:favorability_tool_full"){
             event.lines.push((ui("item_pending"),0xffa0a0a0));
         }
     }
     fn screen_render_pre(&self,host:&dyn ClientHost,event:&mut ScreenRenderPreEvent<'_>)->Flow{
-        if maid_screen::valid(host,event.screen).is_some(){Flow::Cancel}else{Flow::Continue}
+        if fox_scroll_ui::active(host)||maid_screen::valid(host,event.screen).is_some(){Flow::Cancel}else{Flow::Continue}
     }
-    fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){maid_screen::render(host,event);}
-    fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{maid_screen::press(host,event)}
+    fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){if fox_scroll_ui::active(host){fox_scroll_ui::draw(host,event);}else{maid_screen::render(host,event);}}
+    fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{if fox_scroll_ui::active(host){fox_scroll_ui::press(host,event)}else{maid_screen::press(host,event)}}
     fn screen_mouse_button_released_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonReleasedPreEvent<'_>)->Flow{
-        maid_screen::release(host,event)
+        if fox_scroll_ui::active(host){Flow::Cancel}else{maid_screen::release(host,event)}
     }
-    fn screen_mouse_scrolled_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->Flow{maid_screen::scroll(host,event)}
-    fn screen_closing(&self,_:&dyn ClientHost,_:&mut ScreenClosingEvent<'_>){maid_screen::clear();}
+    fn screen_mouse_scrolled_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->Flow{if fox_scroll_ui::active(host){Flow::Cancel}else{maid_screen::scroll(host,event)}}
+    fn screen_closing(&self,h:&dyn ClientHost,_:&mut ScreenClosingEvent<'_>){if fox_scroll_ui::active(h){fox_scroll_ui::reset_client();}maid_screen::clear();}
     fn menu_closed(&self,_:&mut dyn ServerHost,event:&mut MenuClosedEvent) {
         let mut menus=self.menus.lock().unwrap_or_else(|e|e.into_inner());
         if menus.get(&event.uuid).is_some_and(|s|s.window==event.window){menus.remove(&event.uuid);}
