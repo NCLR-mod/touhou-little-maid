@@ -1284,5 +1284,7 @@
   "nclr.touhou_little_maid.fox_scroll_saved": "已记录追踪位置",
   "nclr.touhou_little_maid.fox_scroll_tip_dim": "维度：%s",
   "nclr.touhou_little_maid.fox_scroll_tip_pos": "坐标：[%s]",
-  "item.touhou_little_maid.maid_bed": "女仆专用床"
+  "item.touhou_little_maid.maid_bed": "女仆专用床",
+  "item.touhou_little_maid.maid_beacon": "神社庭灯",
+  "nclr.touhou_little_maid.beacon_unavailable": "庭灯已不可用"
 }
