@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/maid_bed_pink.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "maid_bed_pink": "touhou_little_maid:block/maid_bed_pink",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

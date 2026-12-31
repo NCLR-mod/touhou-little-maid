@@ -26,14 +26,14 @@ pub fn sleep_transform(e:&EntityRenderState,d:&mut dyn BlockEntityDrawContext)->
 pub fn wake(h:&mut dyn ServerHost,e:EntityRef){if let Some(l)=h.living(e){if l.is_sleeping(h)==Some(true){let _=l.stop_sleeping(h);}}sleep_dir(h,e.id(),-1);}
 pub fn forget(id:u32){if let Some(m)=BED.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}if let Some(m)=LEISURE.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}}
 fn valid_bed(h:&dyn Host,l:LevelRef,p:[i32;3])->bool{
- let Some(s)=l.block_state(h,p)else{return false};if !s.block().id(h).ends_with("_bed"){return false}
+ let Some(s)=l.block_state(h,p)else{return false};let id=s.block().id(h);if !id.ends_with("_bed"){return false}if id==super::maid_bed::ID&&!super::maid_bed::intact(h,l,p){return false}
  let meta=h.block_states();s.property(&meta,"part").ok().flatten()==Some("head")&&s.property(&meta,"occupied").ok().flatten()!=Some("true")
 }
 fn sq(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
 fn center(p:[i32;3])->[f64;3]{[p[0] as f64+0.5,p[1] as f64+0.5,p[2] as f64+0.5]}
 fn find_bed(h:&dyn Host,l:LevelRef,at:[i32;3],r:i32)->Option<[i32;3]>{
- let mut best=None;let mut bd=f64::MAX;
- for dy in -1..=1{for x in -r..=r{for z in -r..=r{let p=[at[0]+x,at[1]+dy,at[2]+z];let d=sq(center(at),center(p));if d<bd&&valid_bed(h,l,p){best=Some(p);bd=d;}}}}best
+ let mut best=None;let mut bd=f64::MAX;let mut original=None;let mut od=f64::MAX;
+ for dy in -1..=1{for x in -r..=r{for z in -r..=r{let p=[at[0]+x,at[1]+dy,at[2]+z];let d=sq(center(at),center(p));if (d<bd||d<od)&&valid_bed(h,l,p){if l.block(h,p).is_some_and(|b|b.id(h)==super::maid_bed::ID){if d<od{original=Some(p);od=d;}}else if d<bd{best=Some(p);bd=d;}}}}}original.or(best)
 }
 fn anchor(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,n:i32)->Option<[i32;3]>{
  let d=maid_items::SCHEDULE.get_existing(h,Holder::Entity(e.id())).ok().flatten()?;

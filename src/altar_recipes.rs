@@ -1,6 +1,7 @@
 //! Vanilla-equivalent ingredients and exact costs for already functional registered outputs.
 //! Original TartaricAcid 1.20 data recipe behavior, translated to native item IDs.
 const RECIPES:&[(&str,i32,&[&str])]=&[
+    ("maid_bed",20,&["minecraft:pink_wool","minecraft:pink_wool","minecraft:pink_wool","#planks","#planks","#planks"]),
     ("snack_cabinet",10,&["minecraft:barrel","#planks","#planks","#planks","#glass_panes","#glass_panes"]),
     ("scarecrow",20,&["minecraft:hay_block","minecraft:hay_block","minecraft:granite","minecraft:granite","minecraft:redstone","minecraft:redstone"]),
     ("bookshelf",10,&["#planks","#planks","#planks","#planks","minecraft:book","minecraft:diamond"]),
@@ -60,7 +61,8 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),34);
+ assert_eq!(RECIPES.len(),35);
+ assert_eq!(lookup(&["minecraft:pink_wool","minecraft:oak_planks","minecraft:pink_wool","minecraft:spruce_planks","minecraft:pink_wool","minecraft:birch_planks"].map(String::from)),Some(("maid_bed",20)));
  assert_eq!(lookup(&["minecraft:diamond","minecraft:paper","minecraft:paper","minecraft:red_dye","minecraft:paper","minecraft:paper"].map(String::from)),Some(("red_fox_scroll",10)));
  assert_eq!(lookup(&["minecraft:diamond","minecraft:paper","minecraft:paper","minecraft:white_dye","minecraft:paper","minecraft:paper"].map(String::from)),Some(("white_fox_scroll",10)));
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass_pane","minecraft:red_stained_glass_pane"].map(String::from)),Some(("snack_cabinet",10)));
