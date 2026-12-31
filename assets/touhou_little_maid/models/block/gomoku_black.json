@@ -1,0 +1,10 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/block/gomoku_piece.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "gomoku_piece": "touhou_little_maid:block/original_gomoku_black",
+    "particle": "minecraft:block/oak_planks"
+  }
+}

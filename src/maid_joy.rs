@@ -7,19 +7,20 @@ use std::{collections::{HashMap,HashSet},sync::Mutex};
 use super::{maid_inventory as inv,maid_schedule::Phase};
 pub const IDS:[&str;3]=["touhou_little_maid:bookshelf","touhou_little_maid:computer","touhou_little_maid:keyboard"];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Joy{Bookshelf,Computer,Keyboard}
+pub(crate) enum Joy{Bookshelf,Computer,Keyboard,Gomoku}
 impl Joy{
- fn wire(self)->i32{match self{Self::Bookshelf=>1,Self::Computer=>2,Self::Keyboard=>3}}
- fn from_wire(v:i32)->Option<Self>{match v{1=>Some(Self::Bookshelf),2=>Some(Self::Computer),3=>Some(Self::Keyboard),_=>None}}
+ fn wire(self)->i32{match self{Self::Bookshelf=>1,Self::Computer=>2,Self::Keyboard=>3,Self::Gomoku=>4}}
+ fn from_wire(v:i32)->Option<Self>{match v{1=>Some(Self::Bookshelf),2=>Some(Self::Computer),3=>Some(Self::Keyboard),4=>Some(Self::Gomoku),_=>None}}
  fn from_id(id:&str)->Option<Self>{match id {
   "touhou_little_maid:bookshelf"=>Some(Self::Bookshelf),
   "touhou_little_maid:computer"=>Some(Self::Computer),
   "touhou_little_maid:keyboard"=>Some(Self::Keyboard),
+  super::physical_gomoku::ID=>Some(Self::Gomoku),
   _=>None
  }}
- fn favor_key(self)->&'static str{match self{Self::Bookshelf=>"bookshelf",Self::Computer=>"computer",Self::Keyboard=>"keyboard"}}
- fn height(self)->f64{match self{Self::Bookshelf=>0.375,Self::Computer=>1.,Self::Keyboard=>0.625}}
- fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.}}
+ fn favor_key(self)->&'static str{match self{Self::Bookshelf=>"bookshelf",Self::Computer=>"computer",Self::Keyboard=>"keyboard",Self::Gomoku=>"gomoku"}}
+ fn height(self)->f64{match self{Self::Bookshelf=>0.375,Self::Computer=>1.,Self::Keyboard=>0.625,Self::Gomoku=>0.1}}
+ fn yaw_offset(self)->f32{match self{Self::Bookshelf=>-90.,Self::Computer=>180.,Self::Keyboard=>0.,Self::Gomoku=>90.}}
 }
 pub const KIND:&str="touhou_little_maid:sit";
 // Original EntitySit carries its source SIT_TYPE in tracked entity data.
@@ -104,6 +105,11 @@ fn remember(id:u32,g:Goal){let mut s=lock(&GOALS);let m=s.get_or_insert_with(Has
 fn prior(id:u32)->Option<Goal>{lock(&GOALS).as_ref().and_then(|m|m.get(&id)).copied()}
 fn center(p:[i32;3])->[f64;3]{p.map(|v|v as f64+0.5)}
 fn seat_position(p:[i32;3],kind:Joy)->[f64;3]{[p[0] as f64+0.5,p[1] as f64+kind.height(),p[2] as f64+0.5]}
+fn actual_seat(p:[i32;3],kind:Joy,yaw:f32)->[f64;3]{
+ let mut q=seat_position(p,kind);
+ if kind==Joy::Gomoku{let angle=(yaw as f64).to_radians();q[0]+=1.5*angle.sin();q[2]-=1.5*angle.cos();}
+ q
+}
 fn sq(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum()}
 fn facing(yaw:f32)->&'static str{
  if !yaw.is_finite(){return "north"}
@@ -116,6 +122,7 @@ fn seat_yaw(kind:Joy,facing:&str)->Option<f32>{
 fn block_info(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<(Joy,f32)>{
  if !l.is_loaded(h,p){return None}
  let s=l.block_state(h,p)?;let kind=Joy::from_id(&s.block().id(h))?;
+ if kind==Joy::Gomoku&&!super::physical_gomoku::intact(h,l,p){return None}
  Some((kind,seat_yaw(kind,s.property(&h.block_states(),"facing").ok().flatten()?)?))
 }
 fn source_matches(h:&dyn Host,s:Seat)->bool{block_info(h,s.level,s.pos)==Some((s.kind,s.yaw))}
@@ -130,6 +137,11 @@ fn is_ours(h:&dyn Host,e:EntityRef)->bool{
  e.vehicle(h).is_some_and(|v|v.kind(h).is_some_and(|k|k.id(h)==KIND))
 }
 pub fn seated(h:&dyn ClientHost,e:EntityRef)->bool{is_ours(h,e)}
+pub(crate) fn board_passenger(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<EntityRef>{
+ let s=at(h,l,p).filter(|s|s.kind==Joy::Gomoku&&source_matches(h,*s))?;
+ let es=s.entity.passengers(h)?;if es.len()!=1{return None}
+ let m=es[0];(m.vehicle(h)==Some(s.entity)&&m.kind(h).is_some_and(|k|k.id(h)==super::MAID)&&m.is_alive(h)==Some(true)).then_some(m)
+}
 pub fn join(h:&mut dyn ServerHost,e:EntityRef){
  if let Some(m)=h.mob(e){let _=m.set_no_ai(h,true);let _=m.stop(h);let _=m.set_can_pick_up_loot(h,false);}
  let _=e.set_invulnerable(h,true);let _=e.set_no_gravity(h,true);let _=e.set_saved(h,false);
@@ -143,7 +155,15 @@ fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  if lock(&SEATS).as_ref().is_some_and(|s|s.len()>=128){return false}
  let Some(pos)=passenger.position(h)else{return false};
  if sq(pos,center(p))>36.{return false}
- let Some(seat)=l.spawn_mob(h,KIND,seat_position(p,kind),SpawnReason::SpawnItemUse)else{return false};
+ let target=actual_seat(p,kind,yaw);
+ if kind==Joy::Gomoku{
+  if !passenger.kind(h).is_some_and(|k|k.id(h)==super::MAID){return false}
+  let Some(bb)=passenger.bounding_box(h)else{return false};
+  let low: [f64;3]=std::array::from_fn(|i|bb[0][i]-pos[i]+target[i]);
+  let high: [f64;3]=std::array::from_fn(|i|bb[1][i]-pos[i]+target[i]);
+  if l.has_collisions(h,[low[0],low[1],low[2],high[0],high[1],high[2]])!=Some(false){return false}
+ }
+ let Some(seat)=l.spawn_mob(h,KIND,target,SpawnReason::SpawnItemUse)else{return false};
  join(h,seat);
  let ok=(||{
   let u=seat.uuid(h)?;
@@ -214,11 +234,13 @@ fn available(h:&dyn ServerHost,l:LevelRef,p:[i32;3],at0:[f64;3],home:Option<[f64
  eligible(p,at0,home)&&block_info(h,l,p).is_some()&&!occupied(h,l,p)
 }
 fn in_reach(h:&dyn Host,l:LevelRef,at:[f64;3],p:[i32;3])->bool{
+ if let Some((Joy::Gomoku,yaw))=block_info(h,l,p){let target=actual_seat(p,Joy::Gomoku,yaw);return sq(at,target)<4.}
  sq(at,center(p))<4.&&super::maid_work::reachable(h,l,[at[0],at[1]+1.3,at[2]],p)
 }
 fn move_to(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,m:MobRef,p:[i32;3],at:[f64;3],home:Option<[f64;3]>)->bool{
  let mut pts=Vec::new();
- for dy in -1..=1{for dx in -1..=1{for dz in -1..=1{
+ let radius=if block_info(h,l,p).is_some_and(|(kind,_)|kind==Joy::Gomoku){2}else{1};
+ for dy in -1..=1{for dx in -radius..=radius{for dz in -radius..=radius{
   let q=[p[0].saturating_add(dx),p[1].saturating_add(dy),p[2].saturating_add(dz)];
   if let Some(to)=super::maid_follow::safe_destination(h,l,e,q,false){
    if inv::home_allows(home,to)&&in_reach(h,l,to,p){pts.push(to)}
@@ -239,7 +261,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
   let row=lock(&SEATS).as_ref().and_then(|rows|rows.iter().copied().find(|s|s.entity==v&&valid_seat(h,*s)));
   if let Some(s)=row.filter(|s|source_matches(h,*s)&&inv::home_allows(home,center(s.pos))){
    forget(e.id());m.stop(h);let _=e.set_rotation(h,s.yaw,0.);
-   if now%20==0{let _=inv::favor_apply(h,e,s.kind.favor_key(),2,24000);}
+   if now%20==0&&s.kind!=Joy::Gomoku{let _=inv::favor_apply(h,e,s.kind.favor_key(),2,24000);}
    return true
   }
   stop(h,e);return false
@@ -315,8 +337,8 @@ impl BlockPart for JoyBlock{
 
 #[test]fn original_joy_wire_has_no_other_vehicle_alias(){
  for k in [Joy::Bookshelf,Joy::Computer,Joy::Keyboard]{assert_eq!(Joy::from_wire(k.wire()),Some(k));}
- assert_eq!(Joy::from_wire(0),None);assert_eq!(Joy::from_wire(4),None);assert_eq!(Joy::from_wire(-1),None);
+ assert_eq!(Joy::from_wire(0),None);assert_eq!(Joy::from_wire(4),Some(Joy::Gomoku));assert_eq!(Joy::from_wire(-1),None);
  let codec=JOY_KIND.codec.as_ref().unwrap();
- for v in 0..4{assert_eq!((codec.decode)(&(codec.encode)(&v).unwrap()).unwrap(),v);}
- assert!((codec.decode)(&[("kind".into(),Tag::Int(4))].into()).is_err());
+ for v in 0..5{assert_eq!((codec.decode)(&(codec.encode)(&v).unwrap()).unwrap(),v);}
+ assert!((codec.decode)(&[("kind".into(),Tag::Int(5))].into()).is_err());
 }

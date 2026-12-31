@@ -10,6 +10,7 @@ const RECIPES:&[(&str,i32,&[&str])]=&[
     ("drown_protect_bauble",20,&["minecraft:nether_wart","minecraft:lime_dye","#fishes","#fishes","#fishes","#fishes"]),
     ("ender_chest_backpack",20,&["touhou_little_maid:maid_backpack_middle","minecraft:ender_chest"]),
     ("explosion_protect_bauble",20,&["minecraft:nether_wart","minecraft:orange_dye","minecraft:obsidian","minecraft:obsidian","minecraft:obsidian","minecraft:obsidian"]),
+    ("gomoku",10,&["#planks","#planks","#planks","minecraft:black_dye","minecraft:white_dye","minecraft:diamond"]),
     ("extinguisher",20,&["minecraft:clay_ball","minecraft:clay_ball","minecraft:clay_ball","minecraft:clay_ball","minecraft:iron_ingot","minecraft:red_dye"]),
     ("fall_protect_bauble",20,&["minecraft:nether_wart","minecraft:yellow_dye","minecraft:feather","minecraft:feather","minecraft:feather","minecraft:feather"]),
     ("fire_protect_bauble",20,&["minecraft:nether_wart","minecraft:red_dye","minecraft:blaze_powder","minecraft:blaze_powder","minecraft:blaze_powder","minecraft:blaze_powder"]),
@@ -55,7 +56,7 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),30);
+ assert_eq!(RECIPES.len(),31);
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass_pane","minecraft:red_stained_glass_pane"].map(String::from)),Some(("snack_cabinet",10)));
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass","minecraft:glass_pane"].map(String::from)),None);
  assert_eq!(lookup(&["minecraft:furnace".into(),"touhou_little_maid:maid_backpack_middle".into()]),Some(("furnace_backpack",20)));

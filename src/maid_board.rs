@@ -168,12 +168,12 @@ impl Frame {
   Self{side,depth,alpha,beta,best:-WIN_SCORE,order:None,next:0,incoming}
  }
 }
-struct Search {
+pub(crate) struct Search {
  board:Vec<u8>,root:Vec<usize>,next:usize,depth:u8,cap:usize,budget:u32,
  best:usize,value:i32,stack:Vec<Frame>,done:bool,
 }
 impl Search {
- fn new(b:&[u8],r:u8)->Option<Self>{
+ pub(crate) fn new(b:&[u8],r:u8)->Option<Self>{
   if b.len()!=SIZE||finished(b){return None}
   let (depth,cap,budget)=search_limits(r);let root=candidate_order(b,b'O',cap);let best=*root.first()?;
   let done=depth==1||root.len()==1;
@@ -191,7 +191,7 @@ impl Search {
  }
  // Each operation performs at most one candidate scan OR evaluation, or
  // advances one branch. Global node budget stays identical to the previous AI.
- fn advance(&mut self,ops:usize)->Option<usize>{
+ pub(crate) fn advance(&mut self,ops:usize)->Option<usize>{
   for _ in 0..ops{
    if self.done{return Some(self.best)}
    if self.stack.is_empty(){
@@ -296,6 +296,17 @@ pub fn reset(host:&mut dyn ServerHost,id:u32)->bool {
  forget(id);
  if let Some(e)=host.entity(id){let _=e.play_sound(host,"minecraft:block.wood.hit",0.6,0.7);}
  true
+}
+pub(crate) fn physical_finished(b:&[u8])->bool{finished(b)}
+pub(crate) fn physical_wins(b:&[u8],i:usize,who:u8)->bool{wins(b,i,who)}
+pub(crate) fn physical_rank(h:&mut dyn ServerHost,id:u32)->u8{load(h,id).map_or(1,|s|rank(s.owner_wins))}
+pub(crate) fn record_physical_win(h:&mut dyn ServerHost,e:EntityRef){
+ let Some(mut s)=load(h,e.id())else{return};
+ let before=rank(s.owner_wins);s.owner_wins=s.owner_wins.saturating_add(1);let after=rank(s.owner_wins);
+ if BOARD.set(h,Holder::Entity(e.id()),s).is_ok(){
+  super::maid_inventory::favor_apply(h,e,"gomoku",8,12000);
+  if after>before{let _=e.play_sound(h,"minecraft:entity.player.levelup",0.8,1.);}
+ }
 }
 pub fn result(b:&str)->&'static str {
  if !valid(b){return ""}

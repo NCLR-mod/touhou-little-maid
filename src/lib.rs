@@ -39,6 +39,7 @@ mod maid_film;
 mod maid_animals;
 mod extinguishing;
 mod maid_board;
+mod physical_gomoku;
 mod speech;
 mod voice_clips;
 mod rig;
@@ -378,6 +379,7 @@ impl Hooks for MaidPort {
         event.models.extend(gift_box::models());
         event.models.extend(tombstone::models());
         event.models.extend(chair::models());
+        event.models.extend(physical_gomoku::models());
 
         event.models.extend(altar::models());
     }
@@ -400,6 +402,7 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        physical_gomoku::refresh(host);
         altar::reset_display();
     }
 
@@ -411,6 +414,7 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        physical_gomoku::refresh(host);
         altar::reset_display();
     }
 
@@ -423,12 +427,13 @@ impl Hooks for MaidPort {
         gift_box::refresh(host);
         tombstone::refresh(host);
         chair::refresh(host);
+        physical_gomoku::refresh(host);
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_board::clear_jobs();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_board::clear_jobs();physical_gomoku::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_board::clear_jobs();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_board::clear_jobs();physical_gomoku::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -542,6 +547,7 @@ impl Hooks for MaidPort {
     fn loot_table_load(&self,_:&dyn DataLoadContext,event:&mut LootTableLoadEvent<'_>){original_loot::modify(event);}
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         rockets::register(registrar);
+        physical_gomoku::register(registrar);
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);maid_snack::register(registrar);
@@ -571,7 +577,7 @@ impl Hooks for MaidPort {
     }
 
     fn right_click_block(&self,side:HostSide<'_>,event:&mut RightClickBlockEvent<'_>)->Flow{
-      let HostSide::Server(h)=side else{return Flow::Continue};shrine::click(h,event).or_else(||altar::click(h,event)).unwrap_or(Flow::Continue)
+      let HostSide::Server(h)=side else{return Flow::Continue};physical_gomoku::click(h,event).or_else(||shrine::click(h,event)).or_else(||altar::click(h,event)).unwrap_or(Flow::Continue)
     }
 
     fn entity_join_level(

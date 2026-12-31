@@ -1266,5 +1266,6 @@
   "nclr.touhou_little_maid.favor_gain": "好感度：%s/384",
   "nclr.touhou_little_maid.quick_transfer": "快移",
   "nclr.touhou_little_maid.quick_transfer_tip": "开启快捷存取，点击女仆本地背包或玩家物品栏直接转移；也可按住 Shift 点击。末影储物仍用普通点击。",
-  "nclr.touhou_little_maid.quick_full": "目标物品栏空间不足。"
+  "nclr.touhou_little_maid.quick_full": "目标物品栏空间不足。",
+  "block.touhou_little_maid.gomoku_part": "五子棋棋盘"
 }
