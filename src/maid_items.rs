@@ -153,34 +153,97 @@ pub fn inspect_id(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool
 }
 pub fn tooltip(h:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
  let d=sub(h,stack);
+ if let Some(kind)=RecallKind::from_id(&stack.item().id(h)){
+  if kind==RecallKind::Bell&&str_tag(&d,"maid").is_none(){lines.push((ui("bell_unbound"),0xffaaaaaa));}
+  else{lines.push((ui("recall_release_tip"),0xffaaaaaa));lines.push((ui("recall_loaded_tip"),0xffaaaaaa));}
+ }
  if stack.item().id(h)=="touhou_little_maid:smart_slab_empty" && !d.is_empty(){lines.push((ui("portable_filled"),0xffaaaaaa));}
  for k in ["entity","name","dimension"]{if let Some(v)=str_tag(&d,k){lines.push((Text::literal(v),0xffaaaaaa));}}
  if stack.item().id(h)=="touhou_little_maid:wireless_io"{lines.push((ui(if int_tag(&d,"export")==Some(1){"wireless_export"}else{"wireless_import"}),0xffaaaaaa));lines.push((ui(if int_tag(&d,"blacklist")==Some(1){"wireless_blacklist"}else{"wireless_whitelist"}),0xffaaaaaa));for i in 0..9{if let Some(v)=str_tag(&d,&format!("filter{i}")){lines.push((Text::literal(v),0xffaaaaaa));}}}
  if let Some(n)=int_tag(&d,"count"){lines.push((Text::literal(format!("{n}/3")),0xffaaaaaa));}
 }
+const RECALL_USE_TICKS:i32=100;
+const RECALL_MIN_REMAINING:i32=20;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum RecallKind{Bell,Trumpet}
+impl RecallKind{
+ fn from_id(id:&str)->Option<Self>{match id{"touhou_little_maid:servant_bell"=>Some(Self::Bell),"touhou_little_maid:trumpet"=>Some(Self::Trumpet),_=>None}}
+ fn cooldown(self)->i32{match self{Self::Bell=>20,Self::Trumpet=>200}}
+ fn animation(self)->UseAnimation{match self{Self::Bell=>UseAnimation::Block,Self::Trumpet=>UseAnimation::Bow}}
+}
+fn recall_release_valid(remaining:i32)->bool{(RECALL_MIN_REMAINING..=RECALL_USE_TICKS).contains(&remaining)}
+fn recall_candidates(at:[f64;3],start:usize)->Option<[[i32;3];9]>{
+ if !at.iter().all(|v|v.is_finite()&&*v>=i32::MIN as f64+2.&&*v<=i32::MAX as f64-2.){return None}
+ let [x,y,z]=at.map(|v|v.floor() as i32);
+ const OFF:[[i32;2];9]=[[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1],[0,0]];
+ Some(std::array::from_fn(|i|{let [dx,dz]=OFF[if i==8{8}else{(i+start%8)%8}];[x+dx,y,z+dz]}))
+}
 fn clear_for_teleport(h:&mut dyn ServerHost,e:EntityRef){
- let holder=Holder::Entity(e.id());let _=WAIT.set(h,holder,false);let _=inv::STAND.set(h,holder,false);if let Some(m)=h.mob(e){m.stop(h);m.set_no_ai(h,false);}
+ let holder=Holder::Entity(e.id());
+ // HOME has no separate enabled flag in this port; the normal UI disables it
+ // by setting an empty compound. Do that only after a successful recall.
+ let _=inv::HOME.set(h,holder,Compound::new());
+ let _=WAIT.set(h,holder,false);let _=inv::STAND.set(h,holder,false);
+ super::maid_joy::interrupt(h,e);super::maid_follow::forget(e.id());super::maid_follow::forget_ride(e.id());
+ super::maid_pickup::forget(e.id());super::maid_snack::interrupt(e.id());super::fishing::forget(h,e.id());
+ if let Some(m)=h.mob(e){m.stop(h);m.set_no_ai(h,false);}
+}
+fn recall_one(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,at:[f64;3],kind:RecallKind)->bool{
+ let shift=(level.game_time(h).unwrap_or(0) as u64).wrapping_add(u64::from(e.id())) as usize;
+ let Some(candidates)=recall_candidates(at,shift)else{return false};
+ let mut destinations=candidates.into_iter().filter_map(|pos|super::maid_follow::safe_destination(h,level,e,pos,false)).collect::<Vec<_>>();
+ if destinations.is_empty(){return false}
+ let vehicle=e.vehicle(h);
+ if e.is_passenger(h)!=Some(false){
+  if vehicle.is_none()||!e.stop_riding(h)||e.is_passenger(h)!=Some(false){return false}
+  // Validate the actual dismounted body and current native collision state.
+  destinations=candidates.into_iter().filter_map(|pos|super::maid_follow::safe_destination(h,level,e,pos,false)).collect();
+ }
+ if let Some(l)=h.living(e){
+  for dest in destinations{
+   if l.random_teleport(h,dest,None){
+    clear_for_teleport(h,e);
+    if kind==RecallKind::Bell{if let Some(glow)=h.effect_key("minecraft:glowing"){let _=l.add_effect(h,&ActiveEffect::new(glow,200,1,true,false,false));}}
+    return true
+   }
+  }
+ }
+ // No safe successful teleport: leave orders unchanged and try to return a
+ // dismounted maid to its original still-live vehicle without forcing a seat.
+ if let Some(v)=vehicle.filter(|v|h.entity(v.id())==Some(*v)&&v.level(h)==Some(level)){let _=e.start_riding(h,v,false);}
+ false
 }
 pub fn recall(port:&ItemActions,h:&mut dyn ServerHost,p:PlayerRef,stack:&ItemStack)->bool{
- let id=stack.item().id(h);
- let single=id=="touhou_little_maid:servant_bell";
- if !single && id!="touhou_little_maid:trumpet"{return false}
- let d=sub(h,stack);let target=str_tag(&d,"maid");
- if single&&target.is_none(){msg(h,p,"bell_unbound");return true}
- let Some(level)=p.level(h)else{return true};let Some(at)=p.entity().position(h)else{return true};
+ let id=stack.item().id(h);let Some(kind)=RecallKind::from_id(&id)else{return false};
+ let target=str_tag(&sub(h,stack),"maid");
+ if kind==RecallKind::Bell&&target.is_none(){msg(h,p,"bell_unbound");return false}
+ let Some(level)=p.level(h)else{return false};let Some(at)=p.entity().position(h)else{return false};
  let entities:Vec<_>=port.maids.lock().unwrap_or_else(|e|e.into_inner()).values().map(|(e,_)|*e).collect();
  let mut count=0;
  for e in entities{
   if h.entity(e.id())!=Some(e)||owner_id(h,e.id())!=Some(p.uuid())||e.level(h)!=Some(level)||h.living(e).and_then(|l|l.alive(h))!=Some(true){continue}
-  if single && identity(h,e)!=target{continue}
-  if let Some(l)=h.living(e){
-   for offset in [[1.,0.],[-1.,0.],[0.,1.],[0.,-1.],[0.,0.]]{
-    if l.random_teleport(h,[at[0]+offset[0],at[1],at[2]+offset[1]],None){clear_for_teleport(h,e);count+=1;break}
-   }
-  }
+  if kind==RecallKind::Bell&&identity(h,e)!=target{continue}
+  if recall_one(h,level,e,at,kind){count+=1;}
  }
- if count==0{msg(h,p,"recall_missing");}else{p.entity().play_sound(h,"minecraft:block.bell.use",0.8,1.);msg(h,p,"recall_success");}
- let _=p.set_item_cooldown(h,&id,if single{20}else{200});true
+ if count==0{msg(h,p,"recall_missing");}else{msg(h,p,"recall_success");}
+ if kind==RecallKind::Bell{p.entity().play_sound(h,"minecraft:block.bell.use",2.,1.);}
+ let _=p.set_item_cooldown(h,&id,kind.cooldown());true
+}
+#[test]fn original_recall_release_and_cooldowns(){
+ assert_eq!(RecallKind::from_id("touhou_little_maid:servant_bell"),Some(RecallKind::Bell));
+ assert_eq!(RecallKind::from_id("touhou_little_maid:trumpet"),Some(RecallKind::Trumpet));
+ assert_eq!(RecallKind::from_id("minecraft:bell"),None);
+ assert_eq!(RecallKind::Bell.cooldown(),20);assert_eq!(RecallKind::Trumpet.cooldown(),200);
+ assert_eq!(RecallKind::Bell.animation(),UseAnimation::Block);assert_eq!(RecallKind::Trumpet.animation(),UseAnimation::Bow);
+ for n in [-1,0,19,101]{assert!(!recall_release_valid(n))}
+ for n in [20,21,80,100]{assert!(recall_release_valid(n))}
+}
+#[test]fn recall_only_checks_nine_nearby_loaded_positions(){
+ for shift in 0..24{let cells=recall_candidates([-10.3,64.9,20.2],shift).unwrap();
+  assert_eq!(cells[8],[-11,64,20]);assert_eq!(cells.iter().collect::<std::collections::HashSet<_>>().len(),9);
+  assert!(cells.iter().all(|p|p[1]==64&&(-12..=-10).contains(&p[0])&&(19..=21).contains(&p[2])));
+ }
+ assert!(recall_candidates([f64::NAN,64.,0.],0).is_none());assert!(recall_candidates([i32::MAX as f64,64.,0.],0).is_none());
 }
 impl ItemActions {
  pub fn item_on_block(&self,h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack,pos:[i32;3],face:[i32;3])->Option<InteractionResult>{
@@ -259,11 +322,41 @@ pub struct ItemActions {
 }
 #[mod_api::horizon_part]
 impl ItemPart for ItemActions{
+ fn use_duration(&self,h:&dyn Host,event:&mut UseDurationEvent<'_>){
+  if let Some(kind)=RecallKind::from_id(&event.stack.item().id(h)){
+   event.duration=if kind==RecallKind::Trumpet||str_tag(&sub(h,event.stack),"maid").is_some(){RECALL_USE_TICKS}else{0};
+  }
+ }
+ fn use_animation(&self,h:&dyn ClientHost,event:&mut UseAnimationEvent<'_>){
+  if let Some(kind)=RecallKind::from_id(&event.stack.item().id(h)){*event.animation=kind.animation();}
+ }
+ fn release_using(&self,side:HostSide<'_>,event:&mut ReleaseUsingEvent<'_>){
+  // The SDK passes None for the acting player and Some(id) for a mob.
+  // Server release is the only path that can teleport an owned maid.
+  if event.entity.is_some()||!recall_release_valid(event.time_left){return}
+  let HostSide::Server(h)=side else{return};
+  let Some(p)=h.players().acting_player().filter(|p|p.is_spectator(h)==Some(false)&&h.living(p.entity()).is_some_and(|l|l.alive(h)==Some(true)))else{return};
+  if recall(self,h,p,event.stack){event.used=true;}
+ }
  fn use_item(&self,side:HostSide<'_>,event:&mut UseItemEvent<'_>)->Option<InteractionResult>{
+  // Valid recall items pass through to the native timed-use path on both
+  // sides. The old immediate-use handler bypassed the original release.
+  let kind=match &side{
+   HostSide::Server(h)=>RecallKind::from_id(&event.stack.item().id(*h)),
+   HostSide::Client(h)=>RecallKind::from_id(&event.stack.item().id(*h)),
+  };
+  if let Some(kind)=kind{
+   let bound=match &side{
+    HostSide::Server(h)=>str_tag(&sub(*h,event.stack),"maid").is_some(),
+    HostSide::Client(h)=>str_tag(&sub(*h,event.stack),"maid").is_some(),
+   };
+   if kind==RecallKind::Trumpet||bound{return None}
+   if let HostSide::Server(h)=side{if let Some(p)=h.player(event.player){msg(h,p,"bell_unbound");}}
+   return Some(InteractionResult::Consume)
+  }
   let HostSide::Server(h)=side else{return Some(InteractionResult::Consume)};
   let p=h.player(event.player)?;if p.is_spectator(h)!=Some(false){return None}
   if event.stack.item().id(h)=="touhou_little_maid:power_point"{super::altar::use_power(h,p,event.hand,event.stack);return Some(InteractionResult::SuccessServer)}
-  if recall(self,h,p,event.stack){return Some(InteractionResult::SuccessServer)}
   if event.stack.item().id(h)=="touhou_little_maid:wireless_io"{
    if event.hand!=Hand::Main{return None}
    let mut d=sub(h,event.stack);

@@ -1269,5 +1269,7 @@
   "nclr.touhou_little_maid.quick_full": "No space in the destination inventory.",
   "block.touhou_little_maid.gomoku_part": "Gomoku board part",
   "item.touhou_little_maid.picnic_basket": "Picnic Basket",
-  "block.touhou_little_maid.picnic_mat_part": "Picnic Mat"
+  "block.touhou_little_maid.picnic_mat_part": "Picnic Mat",
+  "nclr.touhou_little_maid.recall_release_tip": "Release the use button to recall (hold no longer than 4 seconds).",
+  "nclr.touhou_little_maid.recall_loaded_tip": "Only loaded maids in this dimension can be recalled."
 }

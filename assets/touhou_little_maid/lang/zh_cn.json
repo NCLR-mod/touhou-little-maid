@@ -1269,5 +1269,7 @@
   "nclr.touhou_little_maid.quick_full": "目标物品栏空间不足。",
   "block.touhou_little_maid.gomoku_part": "五子棋棋盘",
   "item.touhou_little_maid.picnic_basket": "野餐篮",
-  "block.touhou_little_maid.picnic_mat_part": "野餐垫"
+  "block.touhou_little_maid.picnic_mat_part": "野餐垫",
+  "nclr.touhou_little_maid.recall_release_tip": "松开使用键时召回（按住不超过4秒）。",
+  "nclr.touhou_little_maid.recall_loaded_tip": "仅可召回当前维度已加载的女仆。"
 }
