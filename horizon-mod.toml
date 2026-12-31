@@ -1,6 +1,6 @@
 id = "touhou_little_maid"
 name = "Touhou Little Maid - NCLR"
-version = "0.1.144"
+version = "0.1.145"
 description = "Touhou Little Maid 1.5.4 port: original six-pillar altar, fairy danmaku, P points, soul slab, revival and maid work; official fairy, cake box and WineFox Taisho assets (CC BY-NC-SA 4.0)."
 authors = ["TartaricAcid and Touhou Little Maid contributors", "WineFoxModel: 完美冻结, 星屑海螺, 哥斯拉, 白帆小喵, 蓝玫瑰, 墨染逝羽, 浅陌菌, 祸御神, 羊毛, dqsk_zze"]
 api = "0.2"
@@ -8,5 +8,5 @@ side = "both"
 capabilities = ["registries"]
 
 [wasm]
-sha512 = "bfaf61e49fc96ae6e97f82b2a8f3f0c7bc94f664692a32674437f49c7876cfe5bf4d9ad1578c16df20d2f5eff96f0e5eb1dbf369dd6f26adf2c0eef975a54104"
+sha512 = "7c6252957ba4564098379ad4d41ffe31622d09e64595ffd3e20d95222a85fc8c697aa0dc0880313e3255f5b386066b2c5264a23d8bd78bfeb7a2342163850ace"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

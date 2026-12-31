@@ -584,9 +584,50 @@ fn portable_basket_native_backing_migrates_and_transactions_preserve_food(){
  let got=place.stack(&mut h).unwrap();let f=basket_food(&h,&got).unwrap();assert_eq!(f[0].as_ref().unwrap().count(),4);assert_eq!(f[2].as_ref().unwrap().count(),3);assert!(res.matches(f[0].as_ref().unwrap()));assert!(res.matches(f[2].as_ref().unwrap()));assert_eq!(decode(&h,&encode(&h,&f).unwrap()),Some(f));
 }
 
+// Original ClientItemContainerTooltip: occupied stacks only, in slot order.
+const EMPTY_TIP: &str = "tooltips.touhou_little_maid.item_container.empty";
+fn preview_size(food:&Food,empty_width:f32)->[f32;2] {
+    let count=food.iter().flatten().count();
+    if count==0 {[empty_width.max(1.),10.]} else {[count as f32*20.,20.]}
+}
+fn preview_items(d:&mut dyn DrawContext,food:&Food,origin:[f32;2],empty:&str) {
+    if food.iter().all(Option::is_none) {
+        d.text(empty,origin,0xffaaaaaa,true);
+        return
+    }
+    for (i,stack) in food.iter().flatten().enumerate() {
+        let x=origin[0]+20.*i as f32;
+        if d.item_stack(stack,[x,origin[1]],16.) && stack.count()>1 {
+            let label=stack.count().to_string();
+            let w=d.text_width(&label);
+            d.text(&label,[x+16.-w,origin[1]+8.],0xffffffff,true);
+        }
+    }
+}
+// Source PicnicMatRender adds count / 10 copies after the base food item.
+fn pile_extra(count:u32)->u32 { count.min(99)/10 }
+fn pile_step(i:u32)->([f32;3],f32) {
+    let a=i as f64;
+    // Existing mat item's adapted fixed pose flips the source X axis; keep
+    // the corresponding local offset/turn, and the source's -0.07 local Z.
+    ([(-a.sin()*0.05) as f32,(a.cos()*0.03) as f32,-0.07],(a.cos()*60.) as f32)
+}
 pub struct Basket;
 #[mod_api::horizon_part]
 impl ItemPart for Basket {
+    fn tooltip_component(&self,h:&dyn ClientHost,e:&mut TooltipComponentEvent<'_>)->Option<[f32;2]> {
+        let food=basket_food(h,e.stack)?;
+        let tip=Text::translate(EMPTY_TIP,vec![]);
+        let w=if food.iter().all(Option::is_none) {h.text_width(&tip).ok()? as f32} else {0.};
+        Some(preview_size(&food,w))
+    }
+    fn tooltip_component_draw(&self,h:&dyn ClientHost,e:&mut TooltipComponentDrawEvent<'_>) {
+        let Some(food)=basket_food(h,e.stack) else {return};
+        let empty=if food.iter().all(Option::is_none) {
+            h.text_string(&Text::translate(EMPTY_TIP,vec![])).unwrap_or_default()
+        } else {String::new()};
+        preview_items(e.draw,&food,e.origin,&empty);
+    }
     fn use_item(&self, side:HostSide<'_>, e:&mut UseItemEvent<'_>)->Option<InteractionResult>{match side{HostSide::Server(h)=>open_basket(h,e),HostSide::Client(_)=>if e.hand==Hand::Main{Some(InteractionResult::Success)}else{Some(InteractionResult::Pass)}}}
     fn use_on(&self, side: HostSide<'_>, e: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(h) = side else {
@@ -879,6 +920,12 @@ impl BlockEntityPart for Mat {
                     e.draw.rotate_about([1., 0., 0.], 90., [0.; 3]);
                     e.draw.scale([0.4; 3]);
                     let _ = e.draw.item(st, ItemDisplayContext::Fixed, None, 0);
+                    for k in 0..pile_extra(st.count()) {
+                        let (shift,angle)=pile_step(k);
+                        e.draw.translate(shift);
+                        e.draw.rotate_about([0.,0.,1.],angle,[0.;3]);
+                        let _=e.draw.item(st,ItemDisplayContext::Fixed,None,0);
+                    }
                     // Do not freeze item animation or glint inside a retained buffer.
                     drawn = false;
                     e.draw.pop();
@@ -1069,4 +1116,41 @@ fn picnic_one_food_and_full_displaced_hand_plan_preserve_exact_components() {
     tampered[indices[0]] = Some((res.clone(), 63));
     assert!(memory.restore(&h, &tampered).is_none());
     assert!(BorrowedHand::plan(&h, &stored, &held).is_none());
+}
+
+#[test]
+fn original_basket_preview_order_counts_and_mat_piles() {
+    use mod_api::prelude::ItemsHost;
+    #[derive(Default)]
+    struct Recorder{items:Vec<(ItemStack,[f32;2],f32)>,texts:Vec<(String,[f32;2],u32)>}
+    impl DrawContext for Recorder {
+        fn item_stack(&mut self,s:&ItemStack,at:[f32;2],size:f32)->bool{self.items.push((s.clone(),at,size));true}
+        fn text(&mut self,s:&str,at:[f32;2],color:u32,_:bool){self.texts.push((s.to_owned(),at,color));}
+        fn text_width(&self,s:&str)->f32{s.len() as f32*6.}
+    }
+    let mut h=mod_api::testing::FakeHost::new();
+    let basket=Identifier::parse_namespaced(BASKET).unwrap();
+    let apple=Identifier::parse_namespaced("minecraft:apple").unwrap();
+    let bread=Identifier::parse_namespaced("minecraft:bread").unwrap();
+    h.registries.resolve_items([basket.clone(),apple.clone(),bread.clone()]).unwrap();
+    for id in ["minecraft:apple","minecraft:bread"]{
+        h.registries.item_component(id,"minecraft:food",Tag::Compound([("nutrition".into(),Tag::Int(4))].into()));
+    }
+    let mut food:Food=std::array::from_fn(|_|None);
+    let mut d=Recorder::default();
+    assert_eq!(preview_size(&food,30.),[30.,10.]);
+    preview_items(&mut d,&food,[3.,7.],"Empty");
+    assert_eq!(d.texts,vec![("Empty".into(),[3.,7.],0xffaaaaaa)]);
+    let a=ItemStack::new(h.item_key(&apple).unwrap(),12).unwrap();
+    let b=ItemStack::of(h.item_key(&bread).unwrap());
+    food[2]=Some(a.clone());food[7]=Some(b.clone());
+    let modern=basket_write(&h,ItemStack::of(h.item_key(&basket).unwrap()),&food).unwrap();
+    let decoded=basket_food(&h,&modern).unwrap();
+    assert_eq!(preview_size(&decoded,30.),[40.,20.]);
+    let mut d=Recorder::default();
+    preview_items(&mut d,&decoded,[3.,7.],"Empty");
+    assert_eq!(d.items,vec![(a,[3.,7.],16.),(b,[23.,7.],16.)]);
+    assert_eq!(d.texts,vec![("12".into(),[7.,15.],0xffffffff)]);
+    assert_eq!([1,9,10,19,20,64,99].map(pile_extra),[0,0,1,1,2,6,9]);
+    assert_eq!(pile_step(0),([-0.,0.03,-0.07],60.));
 }
