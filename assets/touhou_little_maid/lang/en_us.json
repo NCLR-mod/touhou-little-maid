@@ -1271,5 +1271,14 @@
   "item.touhou_little_maid.picnic_basket": "Picnic Basket",
   "block.touhou_little_maid.picnic_mat_part": "Picnic Mat",
   "nclr.touhou_little_maid.recall_release_tip": "Release the use button to recall (hold no longer than 4 seconds).",
-  "nclr.touhou_little_maid.recall_loaded_tip": "Only loaded maids in this dimension can be recalled."
+  "nclr.touhou_little_maid.recall_loaded_tip": "Only loaded maids in this dimension can be recalled.",
+  "item.touhou_little_maid.red_fox_scroll": "Red Fox Scroll",
+  "item.touhou_little_maid.white_fox_scroll": "White Fox Scroll",
+  "nclr.touhou_little_maid.fox_scroll_red_header": "Red Fox Scroll: %s known maids (page %s/%s)",
+  "nclr.touhou_little_maid.fox_scroll_white_header": "White Fox Scroll: %s known graves (page %s/%s)",
+  "nclr.touhou_little_maid.fox_scroll_entry": "%s | %s | %s, %s, %s (last known)",
+  "nclr.touhou_little_maid.fox_scroll_entry_distance": "%s | %s | %s, %s, %s (~%s blocks; last known)",
+  "nclr.touhou_little_maid.fox_scroll_empty": "No recorded locations yet. Records belong only to you.",
+  "nclr.touhou_little_maid.fox_scroll_unavailable": "Location records unavailable; the previous save has not been overwritten.",
+  "nclr.touhou_little_maid.fox_scroll_next": "Sneak and use the scroll to view the next page."
 }

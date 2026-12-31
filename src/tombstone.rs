@@ -20,6 +20,9 @@ pub fn join(h:&mut dyn ServerHost,e:EntityRef){
 }
 pub fn capture(h:&mut dyn ServerHost,dead:u32,drops:&mut Vec<ItemDrop>){
  let Some(e)=h.entity(dead)else{return};
+ let maid_uuid=e.uuid(h);
+ super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,maid_uuid);
+ let dead_name=e.name(h);
  let Some(owner)=super::owner_id(h,dead)else{super::maid_inventory::drop_storage(h,dead,drops);return};
  let (Some(pos),Some(level))=(e.position(h),e.level(h))else{return};
  // Native engine has already cleared the equipment slots that actually
@@ -44,7 +47,7 @@ pub fn capture(h:&mut dyn ServerHost,dead:u32,drops:&mut Vec<ItemDrop>){
  // Only transfer ownership once both attachments save successfully. If
  // any store fails, discard the empty grave and leave original drops intact.
  let ok=super::OWNER.set(h,holder,format!("{owner:032x}")).is_ok()&&super::maid_inventory::BAG.set(h,holder,data).is_ok();
- if ok{join(h,grave);drops.clear();}
+ if ok{join(h,grave);super::fox_scroll::observe(h,grave,super::fox_scroll::Kind::Grave,dead_name.as_deref());drops.clear();}
  else{let _=grave.discard(h);}
 }
 pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
@@ -55,14 +58,15 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
  }
  let Ok(data)=super::maid_inventory::storage(h,e.id())else{return true};
  let held:Vec<_>=data.iter().flatten().filter_map(|(r,n)|r.to_stack(*n)).collect();
- if held.is_empty(){let _=e.discard(h);return true}
+ let grave_uuid=e.uuid(h);
+ if held.is_empty(){if e.discard(h){super::fox_scroll::forget(h,super::fox_scroll::Kind::Grave,grave_uuid);}return true}
  // Original normal interaction is all-or-nothing. Sneak retrieves as
  // many whole stacks as fit, leaving overflow secured instead of dropping
  // it where someone else can steal it.
  let sneak=p.entity().is_shift_key_down(h)==Some(true);
  if !sneak{
   let ok=h.transaction(|h,tx|{for stack in &held{super::give::give(h,tx,p.uuid(),stack)?;}super::maid_inventory::BAG.set(h,holder,Vec::new()).map_err(|_|())}).is_ok();
-  if ok{let _=e.discard(h);let _=p.action_bar(h,Text::literal("已取回女仆墓碑中的物品。"));}
+  if ok{if e.discard(h){super::fox_scroll::forget(h,super::fox_scroll::Kind::Grave,grave_uuid);}let _=p.action_bar(h,Text::literal("已取回女仆墓碑中的物品。"));}
   else{let _=p.action_bar(h,Text::literal("背包空间不足；潜行右键可以分批取回。"));}
   return true
  }
@@ -73,7 +77,7 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
   if h.transaction(|h,tx|{super::give::give(h,tx,p.uuid(),&stack)?;super::maid_inventory::BAG.set(h,holder,next.clone()).map_err(|_|())}).is_ok(){items=next;recovered+=1;}
  }
  let remain=items.iter().filter(|x|x.is_some()).count();
- if remain==0{let _=e.discard(h);}
+ if remain==0{if e.discard(h){super::fox_scroll::forget(h,super::fox_scroll::Kind::Grave,grave_uuid);}}
  let _=p.action_bar(h,Text::literal(format!("取回 {recovered} 组，剩余 {remain} 组。")));true
 }
 

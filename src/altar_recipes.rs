@@ -32,6 +32,8 @@ const RECIPES:&[(&str,i32,&[&str])]=&[
     ("trumpet",20,&["minecraft:gold_ingot","minecraft:gold_ingot","minecraft:iron_ingot","minecraft:iron_ingot","minecraft:iron_ingot","minecraft:note_block"]),
     ("ultramarine_orb_elixir",30,&["minecraft:emerald","minecraft:ender_pearl","minecraft:cyan_dye","minecraft:cyan_dye","minecraft:cyan_dye","minecraft:cyan_dye"]),
     ("wireless_io",20,&["minecraft:ender_pearl","#wooden_chest","minecraft:hopper"]),
+    ("red_fox_scroll",10,&["minecraft:paper","minecraft:paper","minecraft:paper","minecraft:paper","minecraft:red_dye","minecraft:diamond"]),
+    ("white_fox_scroll",10,&["minecraft:paper","minecraft:paper","minecraft:paper","minecraft:paper","minecraft:white_dye","minecraft:diamond"]),
     ("servant_bell",20,&["minecraft:gold_ingot","minecraft:gold_ingot","minecraft:gold_nugget","minecraft:gold_nugget","minecraft:stick","minecraft:stick"]),
 ];
 
@@ -58,7 +60,9 @@ pub fn lookup(items:&[String])->Option<(&'static str,i32)>{
  }).map(|(name,cost,_)|(*name,*cost))
 }
 #[test]fn official_costs_and_multisets(){
- assert_eq!(RECIPES.len(),32);
+ assert_eq!(RECIPES.len(),34);
+ assert_eq!(lookup(&["minecraft:diamond","minecraft:paper","minecraft:paper","minecraft:red_dye","minecraft:paper","minecraft:paper"].map(String::from)),Some(("red_fox_scroll",10)));
+ assert_eq!(lookup(&["minecraft:diamond","minecraft:paper","minecraft:paper","minecraft:white_dye","minecraft:paper","minecraft:paper"].map(String::from)),Some(("white_fox_scroll",10)));
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass_pane","minecraft:red_stained_glass_pane"].map(String::from)),Some(("snack_cabinet",10)));
  assert_eq!(lookup(&["minecraft:barrel","minecraft:oak_planks","minecraft:birch_planks","minecraft:cherry_planks","minecraft:glass","minecraft:glass_pane"].map(String::from)),None);
  assert_eq!(lookup(&["minecraft:furnace".into(),"touhou_little_maid:maid_backpack_middle".into()]),Some(("furnace_backpack",20)));

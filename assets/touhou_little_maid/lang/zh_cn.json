@@ -1271,5 +1271,14 @@
   "item.touhou_little_maid.picnic_basket": "野餐篮",
   "block.touhou_little_maid.picnic_mat_part": "野餐垫",
   "nclr.touhou_little_maid.recall_release_tip": "松开使用键时召回（按住不超过4秒）。",
-  "nclr.touhou_little_maid.recall_loaded_tip": "仅可召回当前维度已加载的女仆。"
+  "nclr.touhou_little_maid.recall_loaded_tip": "仅可召回当前维度已加载的女仆。",
+  "item.touhou_little_maid.red_fox_scroll": "红狐卷",
+  "item.touhou_little_maid.white_fox_scroll": "白狐卷",
+  "nclr.touhou_little_maid.fox_scroll_red_header": "红狐卷：已记录 %s 名女仆（第 %s/%s 页）",
+  "nclr.touhou_little_maid.fox_scroll_white_header": "白狐卷：已记录 %s 座墓碑（第 %s/%s 页）",
+  "nclr.touhou_little_maid.fox_scroll_entry": "%s | %s | %s, %s, %s（最后记录）",
+  "nclr.touhou_little_maid.fox_scroll_entry_distance": "%s | %s | %s, %s, %s（约 %s 格，最后记录）",
+  "nclr.touhou_little_maid.fox_scroll_empty": "暂未记录你拥有的目标位置。",
+  "nclr.touhou_little_maid.fox_scroll_unavailable": "暂时无法读取位置记录，未覆盖旧存档。",
+  "nclr.touhou_little_maid.fox_scroll_next": "潜行右键卷轴查看下一页。"
 }

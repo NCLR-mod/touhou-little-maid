@@ -127,6 +127,7 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
     let Some(d)=capture_data(h,e,p.uuid())else{msg(h,p,"portable_failed");return true};
     let Some(base)=new_stack(h,if n=="camera"{"photo"}else{"smart_slab_empty"})else{return true};
     let Some(saved)=tagged(h,base,d)else{return true};
+    let tracked_uuid=e.uuid(h);
     let success=h.transaction(|h,tx|{
       if n=="camera"{
        let mut next=stack.clone();let damage=next.damage().saturating_add(1);
@@ -138,7 +139,7 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
       Ok::<(),()>(())
     }).is_ok();
     msg(h,p,if success{"portable_captured"}else{"portable_failed"});
-    if success{p.entity().play_sound(h,"minecraft:entity.player.splash",0.7,1.);let _=p.set_item_cooldown(h,&id,20);}
+    if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked_uuid);p.entity().play_sound(h,"minecraft:entity.player.splash",0.7,1.);let _=p.set_item_cooldown(h,&id,20);}
     true
   }
   _=>false
@@ -307,9 +308,10 @@ impl ItemActions {
    replace(h,tx,&place,stack,next.as_ref())?;
    let e=level.spawn_mob(h,MAID,[pos[0] as f64+0.5,pos[1] as f64+1.,pos[2] as f64+0.5],SpawnReason::SpawnItemUse).ok_or(())?;
    restore(h,e,p,stored.then_some(&d))?;
-   Ok::<(),()>(())
-  }).is_ok();
-  msg(h,p,if success{"portable_released"}else{"portable_failed"});
+   Ok::<EntityRef,()>(e)
+  });
+  if let Ok(e)=success{super::fox_scroll::observe(h,e,super::fox_scroll::Kind::Maid,None);}
+  msg(h,p,if success.is_ok(){"portable_released"}else{"portable_failed"});
   Some(InteractionResult::SuccessServer)
  }
 }

@@ -24,6 +24,7 @@ mod melee;
 mod maid_items;
 mod maid_schedule;
 mod maid_follow;
+mod fox_scroll;
 mod maid_panic;
 mod maid_swim;
 mod maid_recovery;
@@ -436,9 +437,9 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
-    fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -554,6 +555,7 @@ impl Hooks for MaidPort {
         rockets::register(registrar);
         physical_gomoku::register(registrar);
         physical_picnic::register(registrar);
+        fox_scroll::register(registrar);
         fishing::register(registrar);extinguishing::register(registrar);
         let key=registrar.block_key(scarecrow::ID);registrar.block_part(key,scarecrow::Scarecrow);
         let cabinet=registrar.block_key(snack_cabinet::ID);registrar.block_part(cabinet,snack_cabinet::SnackCabinet);maid_snack::register(registrar);
@@ -595,7 +597,7 @@ impl Hooks for MaidPort {
         let kind=event_kind(host,event.kind,event.entity.into());
         if kind==chair::KIND{if let Some(e)=host.entity(event.entity.into()){chair::join(host,e);}return Flow::Continue;}
         if kind==maid_joy::KIND{if let Some(e)=host.entity(event.entity.into()){maid_joy::join(host,e);}return Flow::Continue;}
-        if kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);}return Flow::Continue;}
+        if kind==tombstone::KIND{if let Some(e)=host.entity(event.entity.into()){tombstone::join(host,e);fox_scroll::observe(host,e,fox_scroll::Kind::Grave,None);}return Flow::Continue;}
         if kind==gift_box::KIND{if let Some(e)=host.entity(event.entity.into()){gift_box::join(host,e);}return Flow::Continue;}
         if kind==fairy::FAIRY{if let Some(e)=host.entity(event.entity.into()){fairy::join(host,e);}return Flow::Continue;}
         let maid = kind == MAID;
@@ -690,6 +692,7 @@ impl Hooks for MaidPort {
         let Some(now)=event.level.game_time(host)else{return;};
         let Some(dim)=event.level.dimension().id(host) else{return;};
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
+        fox_scroll::tick(host,event.level,&entities,now);
         maid_recovery::tick(host,event.level,&entities,self.heal_particle.get().copied());
         if now%10!=0{maid_swim::tick(host,event.level,&entities);return;}
         scarecrow::tick(host,event.level);
@@ -1364,6 +1367,7 @@ fn try_tame(host: &mut dyn ServerHost, id: i32, hand: Hand, heart: Option<Partic
     if committed.is_err() {
         return false;
     }
+    fox_scroll::observe(host,entity,fox_scroll::Kind::Maid,None);
 
     if let Some(mob) = host.mob(entity) {
         mob.stop(host);
@@ -1430,6 +1434,7 @@ fn try_convert(host: &mut dyn ServerHost, id: i32, hand: Hand) -> bool {
     if committed.is_err() {
         return false;
     }
+    fox_scroll::observe(host,entity,fox_scroll::Kind::Maid,None);
     if let Some(mob) = host.mob(entity) {
         mob.stop(host);
         mob.set_target(host, None);
