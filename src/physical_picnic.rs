@@ -471,9 +471,123 @@ fn stored_basket(d: Compound) -> Option<ItemStack> {
         .ok()?;
     Some(stack)
 }
+/// The original portable basket contains nine food slots. Use the native
+/// held-item menu backing, not a copy of the food on a virtual menu. NCLR
+/// excludes the standard container component from its bound-stack identity;
+/// storing edits in custom_data would close the window on every transfer.
+const BASKET_MENU: &str = "touhou_little_maid:picnic_basket";
+fn container_id() -> ComponentId { ComponentId::new("minecraft:container").unwrap() }
+fn container_food(h: &dyn Host, stack: &ItemStack) -> Option<Food> {
+    let mut out: Food = std::array::from_fn(|_| None);
+    let Some(raw) = ItemResource::of(stack).value(h, &container_id()) else { return Some(out) };
+    let Tag::List(entries) = raw else { return None };
+    if entries.len() > 9 { return None }
+    for entry in entries {
+        let Tag::Compound(data) = entry else { return None };
+        let Some(Tag::Int(slot)) = data.get(&"slot".into()) else { return None };
+        let i = usize::try_from(*slot).ok()?;
+        if i >= 9 || out[i].is_some() { return None }
+        let Some(Tag::Compound(raw)) = data.get(&"item".into()) else { return None };
+        let s = ItemStack::from_nbt(h, raw)?;
+        if !edible(h, &s) || s.item().id(h) == BASKET || s.count() == 0 || s.count() > cap(h, &s) { return None }
+        out[i] = Some(s);
+    }
+    Some(out)
+}
+fn basket_food(h:&dyn Host,stack:&ItemStack)->Option<Food>{
+    if stack.item().id(h)!=BASKET||stack.count()!=1{return None}
+    let legacy=decode(h,&items::sub(h,stack))?;
+    let modern=container_food(h,stack)?;
+    // Refuse conflicting data, never merge two representations of the same contents.
+    if legacy.iter().any(Option::is_some) && modern.iter().any(Option::is_some){return None}
+    if legacy.iter().any(Option::is_some){Some(legacy)}else{Some(modern)}
+}
+fn container_value(h:&dyn Host,food:&Food)->Option<Tag>{
+    let mut data=Vec::new();
+    for (i,s) in food.iter().enumerate(){if let Some(s)=s{
+        data.push(Tag::Compound([("slot".into(),Tag::Int(i as i32)),("item".into(),Tag::Compound(s.to_nbt(h)?))].into()));
+    }}Some(Tag::List(data))
+}
+fn basket_write(h:&dyn Host,mut stack:ItemStack,food:&Food)->Option<ItemStack>{
+    if stack.item().id(h)!=BASKET||stack.count()!=1{return None}
+    let mut data=items::sub(h,&stack);
+    if data.remove(&STORAGE.into()).is_some(){stack=items::tagged(h,stack,data)?;}
+    let patch:Compound=[("minecraft:container".into(),container_value(h,food)?)].into();
+    stack.apply_components(&patch).ok()?;
+    (container_food(h,&stack).as_ref()==Some(food)).then_some(stack)
+}
+fn valid_basket_slot(h:&dyn Host,r:&ItemResource)->Option<u32>{
+    let s=r.to_stack(1)?;
+    if s.item().id(h)==BASKET||!edible(h,&s){return None}Some(cap(h,&s))
+}
+struct BasketHandler{place:ItemPlace}
+impl BasketHandler {
+ fn snapshot(&self,h:&mut dyn ServerHost)->Option<(ItemStack,Food)>{let s=self.place.stack(h)?;let data=basket_food(h,&s)?;Some((s,data))}
+ fn replace(&self,h:&mut dyn ServerHost,tx:&Transaction,before:ItemStack,food:&Food)->bool{
+  let Some(next)=basket_write(h,before.clone(),food)else{return false};
+  if self.place.stack(h)!=Some(before){return false}
+  self.place.edit(h,tx,|s|*s=next.clone()) && self.place.stack(h)==Some(next)
+ }
+}
+impl ResourceHandler<ItemResource> for BasketHandler{
+ fn size(&self,h:&mut dyn ServerHost)->usize{if self.snapshot(h).is_some(){9}else{0}}
+ fn resource(&self,h:&mut dyn ServerHost,i:usize)->Option<ItemResource>{self.snapshot(h)?.1.get(i)?.as_ref().map(ItemResource::of)}
+ fn amount(&self,h:&mut dyn ServerHost,i:usize)->u32{self.snapshot(h).and_then(|(_,f)|f.get(i)?.as_ref().map(ItemStack::count)).unwrap_or(0)}
+ fn capacity(&self,h:&mut dyn ServerHost,i:usize,r:&ItemResource)->u32{if i>=9||self.snapshot(h).is_none(){0}else{valid_basket_slot(h,r).unwrap_or(0)}}
+ fn insert(&self,h:&mut dyn ServerHost,tx:&Transaction,i:usize,r:&ItemResource,n:u32)->u32{
+  let Some(limit)=valid_basket_slot(h,r)else{return 0};let Some((old,mut f))=self.snapshot(h)else{return 0};let Some(dest)=f.get_mut(i)else{return 0};
+  let count=match dest{Some(s) if r.matches(s)=>s.count(),Some(_)=>return 0,None=>0};let went=n.min(limit.saturating_sub(count));if went==0{return 0}
+  *dest=r.to_stack(count+went);if dest.is_none(){return 0}if self.replace(h,tx,old,&f){went}else{0}
+ }
+ fn extract(&self,h:&mut dyn ServerHost,tx:&Transaction,i:usize,r:&ItemResource,n:u32)->u32{
+  let Some((old,mut f))=self.snapshot(h)else{return 0};let Some(dest)=f.get_mut(i)else{return 0};let Some(s)=dest.as_ref().filter(|s|r.matches(s))else{return 0};
+  let amount=s.count().min(n);if amount==0{return 0}let left=s.count()-amount;*dest=if left==0{None}else{r.to_stack(left)};
+  if left>0&&dest.is_none(){return 0}if self.replace(h,tx,old,&f){amount}else{0}
+ }
+}
+struct BasketScreen;
+#[mod_api::horizon_part]
+impl MenuPart for BasketScreen{
+ fn menu_screen(&self,_h:&dyn ClientHost,_e:&mut MenuScreenEvent<'_>)->Option<Screen>{Some(Screen{width:176.,height:131.,slots:(0..9).map(|i|Some(ScreenSlot{position:[8.+18.*i as f32,18.],no_item_icon:None})).collect(),inventory_x:8.,inventory_y:49.,..Default::default()})}
+}
+fn open_basket(h:&mut dyn ServerHost,event:&UseItemEvent<'_>)->Option<InteractionResult>{
+ if event.hand!=Hand::Main{return Some(InteractionResult::Pass)}
+ let p=h.player(event.player)?;if p.is_fake(h)!=Some(false)||p.is_spectator(h)!=Some(false){return Some(InteractionResult::Fail)}
+ let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:p.uuid(),hand:Hand::Main}));let stack=place.stack(h)?;
+ let Some(food)=basket_food(h,&stack)else{return Some(InteractionResult::Fail)};
+ // Normalize old saves before the native menu captures identity. From now on
+ // each write touches only minecraft:container, which the engine excludes.
+ let Some(next)=basket_write(h,stack.clone(),&food)else{return Some(InteractionResult::Fail)};
+ if next!=stack && h.transaction(|h,tx|{if place.stack(h)!=Some(stack.clone())||!place.edit(h,tx,|s|*s=next.clone()){return Err(())}Ok::<(),()>(())}).is_err(){return Some(InteractionResult::Fail)}
+ let menu=h.menu_keys().into_iter().find(|key|key.id(h)==BASKET_MENU)?;
+ if let Ok(Some(window))=p.open_mod_menu(h,menu,Text::literal("野餐篮"),vec![],None,MenuReplace::CloseFirst){
+    let slots=(0..9).map(|slot|MenuSlotPlace::HeldItem{hand:Hand::Main,slot}).collect();
+    if p.back_mod_menu_slots(h,window,slots).is_ok(){return Some(InteractionResult::SuccessServer)}
+    h.close_menu(p.uuid());
+ }
+ Some(InteractionResult::Fail)
+}
+#[test]
+fn portable_basket_native_backing_migrates_and_transactions_preserve_food(){
+ use mod_api::prelude::ItemsHost;
+ let mut h=mod_api::testing::FakeHost::new();
+ let basket=Identifier::parse_namespaced(BASKET).unwrap();let apple=Identifier::parse_namespaced("minecraft:apple").unwrap();let stone=Identifier::parse_namespaced("minecraft:stone").unwrap();
+ h.registries.resolve_items([basket.clone(),apple.clone(),stone.clone()]).unwrap();
+ h.registries.item_component("minecraft:apple","minecraft:food",Tag::Compound([("nutrition".into(),Tag::Int(4))].into()));
+ let a=items::tagged(&h,ItemStack::new(h.item_key(&apple).unwrap(),5).unwrap(),[("test".into(),Tag::Int(42))].into()).unwrap();let mut food:Food=std::array::from_fn(|_|None);food[2]=Some(a.clone());
+ let mut d=encode(&h,&food).unwrap();d.insert("unrelated".into(),Tag::Int(55));let prior=items::tagged(&h,ItemStack::of(h.item_key(&basket).unwrap()),d).unwrap();let migrated=basket_write(&h,prior.clone(),&food).unwrap();
+ assert_eq!(basket_food(&h,&prior),Some(food.clone()));assert_eq!(basket_food(&h,&migrated),Some(food.clone()));assert!(items::sub(&h,&migrated).get(&STORAGE.into()).is_none());assert_eq!(items::sub(&h,&migrated).get(&"unrelated".into()),Some(&Tag::Int(55)));
+ h.join(221,1).slots.insert(0,migrated.clone());let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerHand{player:221,hand:Hand::Main}));let handler=BasketHandler{place:place.clone()};let res=ItemResource::of(&a);let rock=ItemResource::of(&ItemStack::of(h.item_key(&stone).unwrap()));
+ assert_eq!(handler.size(&mut h),9);assert_eq!(handler.capacity(&mut h,0,&rock),0);assert_eq!(handler.capacity(&mut h,9,&res),0);
+ assert!(h.transaction(|h,tx|{assert_eq!(handler.insert(h,tx,0,&res,5),5);assert_eq!(handler.extract(h,tx,2,&res,2),2);Err::<(),()>(())}).is_err());assert_eq!(place.stack(&mut h),Some(migrated));
+ assert!(h.transaction(|h,tx|{assert_eq!(handler.insert(h,tx,0,&rock,1),0);assert_eq!(handler.insert(h,tx,0,&res,4),4);assert_eq!(handler.extract(h,tx,2,&res,2),2);Ok::<(),()>(())}).is_ok());
+ let got=place.stack(&mut h).unwrap();let f=basket_food(&h,&got).unwrap();assert_eq!(f[0].as_ref().unwrap().count(),4);assert_eq!(f[2].as_ref().unwrap().count(),3);assert!(res.matches(f[0].as_ref().unwrap()));assert!(res.matches(f[2].as_ref().unwrap()));assert_eq!(decode(&h,&encode(&h,&f).unwrap()),Some(f));
+}
+
 pub struct Basket;
 #[mod_api::horizon_part]
 impl ItemPart for Basket {
+    fn use_item(&self, side:HostSide<'_>, e:&mut UseItemEvent<'_>)->Option<InteractionResult>{match side{HostSide::Server(h)=>open_basket(h,e),HostSide::Client(_)=>if e.hand==Hand::Main{Some(InteractionResult::Success)}else{Some(InteractionResult::Pass)}}}
     fn use_on(&self, side: HostSide<'_>, e: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(h) = side else {
             return Some(InteractionResult::Consume);
@@ -503,7 +617,7 @@ impl ItemPart for Basket {
             );
             return Some(InteractionResult::Fail);
         }
-        let food = decode(h, &items::sub(h, e.stack))?;
+        let food = basket_food(h, e.stack)?;
         let data = encode(h, &food)?;
         let f = face(p.entity().rotation(h)?[0]);
         let center = h.block_state_id(&format!("{ID}[facing={f}]"))?;
@@ -781,6 +895,8 @@ pub fn register(r: &mut dyn Registrar) {
     let i = r.item_key(BASKET);
     let _ = KEY.set(i);
     r.item_part(i, Basket);
+    r.item_capability(&ITEM_ITEMS,BASKET,|h,at| { let stack=at.stack(h)?;basket_food(h,&stack)?;Some(Box::new(BasketHandler{place:at.clone()})) });
+    r.menu_part(BASKET_MENU,BasketScreen);
     let kind = r
         .block_entity_type("picnic_mat")
         .blocks(&[ID, PART])

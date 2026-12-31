@@ -1,0 +1,8 @@
+# Portable picnic basket, 0.1.144
+
+Source behavior: TartaricAcid/TouhouLittleMaid at 8a3ac5e9eacf0c6d63adf8832949f3ce81484fe6, `ItemPicnicBasket.java` (SHA-256 78c3725a7931bd11ab1fa4b04617c8756efb0937f3b690933fde9e5db76a0d49) and `PicnicBasketContainer.java` (5c43c113f03e67b0d04a5e6c77980c3f73804255de6317aba2f5fcd6fec2f1c9).
+
+- Main-hand air right-click opens the registered native nine-slot menu (176x131; container x=8+18*i, y=18; inventory x=8, y=49; hotbar y=107), while placing on valid terrain still places the original picnic mat.
+- ITEM_ITEMS handler reads/writes the actual held basket with component-preserving transaction operations; each slot only takes edible stacks and respects item stack capacity. Engine `MenuSlotPlace::HeldItem` locks the held inventory slot, checks the bound identity, and uses ordinary left/right pickup and quick-move rather than a detached copy. No custom click transport, no new key, and no item material loss or duplication on a failed transaction.
+- Legacy tlm_data.picnic_food is migrated into minecraft:container before opening, which is deliberately excluded by the SDK from identity comparison. Remaining custom data is preserved; conflicting duplicate representations are refused. Mat placement accepts either format. Existing block drop serialization is retained and migrates upon next opening.
+- Native FakeHost tests cover legacy migration, other components, exact slot capacity, food-only acceptance, rollback and successful transfer, then mat codec roundtrip. The original tooltip-image preview and specialized held basket renderer are not added here. NCLR loading/registration is validated separately, but native iOS menu click and rendering acceptance remain pending.
