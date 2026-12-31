@@ -23,6 +23,24 @@ pub fn aim(h:&mut dyn ServerHost,e:EntityRef,mode:u8,phase:u8){
  if AIM_POSE.get_existing(h,holder).ok().flatten().unwrap_or(0)!=val{let _=AIM_POSE.set(h,holder,val);}
 }
 fn aim_pose(id:u32)->Option<(u8,u8)>{AIM.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
+// The authoritative meal session sets this only after successful native
+// item-use admission. The actual picnic vehicle and edible equipment are
+// validated client-side; a stale or unrelated pose is never rendered.
+static HOME_USE:AttachmentType<i32>=AttachmentType{
+ namespace:"touhou_little_maid",name:"home_meal_use",default:||0,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{encode:|v|Ok([("mode".into(),Tag::Int(*v))].into()),decode:|d|match d.get(&"mode".into()){Some(Tag::Int(v)) if (0..=4).contains(v)=>Ok(*v),_=>Err(AttachmentError::Decode)}})
+};
+pub fn home_food_pose(h:&mut dyn ServerHost,e:EntityRef,mode:i32){
+ let mode=mode.clamp(0,4);let holder=Holder::Entity(e.id());
+ if HOME_USE.get_existing(h,holder).ok().flatten().unwrap_or(0)!=mode{let _=HOME_USE.set(h,holder,mode);}
+}
+static HOME_USES:Mutex<Option<std::collections::HashMap<u32,(i32,u32,u128)>>>=Mutex::new(None);
+fn home_use(id:u32,partial:f32)->Option<(i32,f32)>{
+ let map=HOME_USES.lock().unwrap_or_else(|e|e.into_inner());
+ let &(mode,start,_)=map.as_ref()?.get(&id)?;
+ let age=CLIENT_TICK.load(Ordering::Relaxed).wrapping_sub(start);
+ (age<=200).then_some((mode,(age as f32+partial.clamp(0.,1.))/20.))
+}
 static CLIENT_TICK:AtomicU32=AtomicU32::new(0);
 static ATTACKS:Mutex<Option<std::collections::HashMap<u32,(i32,u32)>>>=Mutex::new(None);
 pub fn attack(host:&mut dyn ServerHost,e:EntityRef){
@@ -48,6 +66,7 @@ struct Clip { length:f32,looping:bool,tracks:&'static [Track] }
 // Only the original computer clip needs Molang math.sin expressions.
 struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="joy_anim_data.rs"] mod joy_data;
+#[path="home_meal_anim_data.rs"] mod home_meal_data;
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -68,6 +87,7 @@ pub fn refresh(host:&dyn ClientHost) {
     *MODELS.lock().unwrap_or_else(|e|e.into_inner())=handles.map(Arc::new);
     HISTORY.lock().unwrap_or_else(|e|e.into_inner()).take();
     JOY.lock().unwrap_or_else(|e|e.into_inner()).take();
+    HOME_USES.lock().unwrap_or_else(|e|e.into_inner()).take();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -102,7 +122,8 @@ fn evaluate_clip(clip:&Clip,time:f32)->Frame {
     pose
 }
 fn joy_frame(kind:Joy,time:f32)->Frame{
-    if matches!(kind,Joy::Gomoku|Joy::Picnic){let mut frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;return frame;}
+    if kind==Joy::Picnic{return evaluate_clip(&home_meal_data::PICNIC,time);}
+    if kind==Joy::Gomoku{let mut frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;return frame;}
     let (clip,sines)=match kind{
         Joy::Bookshelf=>(&joy_data::BOOKSHELF,joy_data::BOOKSHELF_SINES),
         Joy::Computer=>(&joy_data::COMPUTER,joy_data::COMPUTER_SINES),
@@ -113,6 +134,16 @@ fn joy_frame(kind:Joy,time:f32)->Frame{
     let t=time.rem_euclid(clip.length);
     for s in sines{frame[s.bone].rot[s.axis]+=(s.phase+t*s.rate).to_radians().sin()*s.amplitude;}
     frame
+}
+fn layer_home_use(frame:&mut Frame,mode:i32,time:f32){
+    let clip=match mode{1=>&home_meal_data::USE_MAINHAND_EAT,2=>&home_meal_data::USE_OFFHAND_EAT,3=>&home_meal_data::USE_MAINHAND_DRINK,4=>&home_meal_data::USE_OFFHAND_DRINK,_=>return};
+    let layer=evaluate_clip(clip,time);
+    // Replace only the authored channels; the seated lower body and
+    // inactive hand keep their original picnic transforms.
+    for track in clip.tracks{
+        let i=track.bone;
+        match track.channel{0=>frame[i].pos=layer[i].pos,1=>frame[i].rot=layer[i].rot,2=>frame[i].scale=layer[i].scale,_=>{}}
+    }
 }
 fn mix(a:&mut Frame,b:&Frame,w:f32) {
     let w=w.clamp(0.,1.);
@@ -159,6 +190,9 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         let mut walk=evaluate(WALK,phase*CLIPS[WALK].length);
         mix(&mut walk,&evaluate(RUN,phase*CLIPS[RUN].length),smooth((speed-0.65)/0.30));
         mix(&mut frame,&walk,smooth(speed/0.60));
+    }
+    if death<=0.&&pose==Pose::Sitting&&joy.is_some_and(|v|v.kind==Joy::Picnic){
+        if let Some((mode,t))=home_use(e.id,e.partial){layer_home_use(&mut frame,mode,t);}
     }
     let hurt_time=(age-hurt)/20.;
     if death<=0. && pose!=Pose::Sitting && pose!=Pose::Sleeping && (0.0..0.5).contains(&hurt_time) {
@@ -317,6 +351,22 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     // attachment on the maid, another vehicle, or missing seat cannot choose a Joy pose.
     let joys=seen.iter().filter_map(|&id|host.entity(id).and_then(|e|super::maid_joy::visual(host,e)).map(|v|(id,v))).collect();
     *JOY.lock().unwrap_or_else(|e|e.into_inner())=Some(joys);
+    let mut use_guard=HOME_USES.lock().unwrap_or_else(|e|e.into_inner());let uses=use_guard.get_or_insert_with(std::collections::HashMap::new);
+    uses.retain(|id,_|seen.contains(id));
+    for &id in seen{
+        let selected=(||{
+          if joy_visual(id).is_none_or(|v|v.kind!=Joy::Picnic){return None}
+          let mode=HOME_USE.get_existing(host,Holder::Entity(id)).ok().flatten()?;
+          let slot=match mode{1|3=>EquipmentSlot::MainHand,2|4=>EquipmentSlot::OffHand,_=>return None};
+          let e=host.entity(id)?;let st=host.living(e)?.equipment(host,slot)?;
+          if !ItemResource::of(&st).value(host,&ComponentId::new("minecraft:food")?).is_some_and(|v|matches!(v,Tag::Compound(_))){return None}
+          Some((mode,e.known_uuid(host)?))
+        })();
+        if let Some((mode,uuid))=selected{
+          if uses.get(&id).is_none_or(|(old,_,u)|*old!=mode||*u!=uuid){uses.insert(id,(mode,tick,uuid));}
+        }else{uses.remove(&id);}
+    }
+    drop(use_guard);
     let mut motion=MOTION.lock().unwrap_or_else(|e|e.into_inner());
     let m=motion.get_or_insert_with(std::collections::HashMap::new);
     m.retain(|id,_|seen.contains(id));
@@ -427,4 +477,19 @@ mod original_joy_tests {
             }
         }
     }
+}
+
+#[test]fn original_picnic_and_eating_layers_keep_seated_legs(){
+ let idx=|name|BONES.iter().position(|b|b.name==name).unwrap();
+ let base=joy_frame(Joy::Picnic,0.);
+ let mut main=base;layer_home_use(&mut main,1,0.25);
+ let mut off=base;layer_home_use(&mut off,2,0.25);
+ let mut drink=base;layer_home_use(&mut drink,3,0.5);
+ assert_eq!(base[idx("LeftLeg")].rot,main[idx("LeftLeg")].rot);
+ assert_eq!(base[idx("RightLeg")].rot,off[idx("RightLeg")].rot);
+ assert_eq!(base[idx("RightArm")].rot,off[idx("RightArm")].rot);
+ assert_eq!(base[idx("LeftArm")].rot,main[idx("LeftArm")].rot);
+ assert_ne!(main[idx("RightForeArm")].rot,base[idx("RightForeArm")].rot);
+ assert_ne!(off[idx("LeftForeArm")].rot,base[idx("LeftForeArm")].rot);
+ assert_ne!(drink[idx("RightArm")].rot,main[idx("RightArm")].rot);
 }

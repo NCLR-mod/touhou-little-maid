@@ -609,7 +609,7 @@ impl Hooks for MaidPort {
             && let Some(entity) = host.entity(id)
             && let Some(mob) = host.mob(entity)
         {
-            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());maid_animals::forget_heal_meal(host,entity.id());ranged_ai::join(host,entity);
+            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());maid_animals::forget_heal_meal(host,entity.id());rig::home_food_pose(host,entity,0);ranged_ai::join(host,entity);
             mob.set_persistence_required(host);
             let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
@@ -812,7 +812,7 @@ impl Hooks for MaidPort {
                 self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 continue;
             }
-            if maid_animals::heal_meal_active(entity.id())||maid_animals::start_heal_meal(host,event.level,entity,owner){
+            if !maid_animals::home_meal_active(entity.id())&&(maid_animals::heal_meal_active(entity.id())||maid_animals::start_heal_meal(host,event.level,entity,owner)){
                 maid_joy::stop(host,entity);
                 maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);
                 fishing::leave(host,entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
@@ -838,7 +838,10 @@ impl Hooks for MaidPort {
             if phase==maid_schedule::Phase::Leisure{
                 let restriction=maid_inventory::home(host,entity);let anchor=maid_schedule::leisure_center(host,event.level,entity);
                 if maid_follow::beg_tick(host,event.level,entity,owner,restriction,anchor){maid_joy::interrupt(host,entity);continue;}
-                if maid_joy::tick(host,event.level,entity,phase,restriction.or(anchor)){continue;}
+                if maid_joy::tick(host,event.level,entity,phase,restriction.or(anchor)){
+                    let _=maid_animals::start_home_meal(host,event.level,entity,owner);
+                    continue;
+                }
                 if maid_snack::tick(host,event.level,entity,owner,phase,restriction.or(anchor)){
                     maid_follow::forget_beg(entity.id());continue;
                 }

@@ -160,6 +160,15 @@ pub(crate) fn board_passenger(h:&dyn Host,l:LevelRef,p:[i32;3])->Option<EntityRe
  let es=s.entity.passengers(h)?;if es.len()!=1{return None}
  let m=es[0];(m.vehicle(h)==Some(s.entity)&&m.kind(h).is_some_and(|k|k.id(h)==super::MAID)&&m.is_alive(h)==Some(true)).then_some(m)
 }
+// Return the actual native picnic vehicle identity and its centre. The
+// caller validates the centre at admission/finish; tick_level also checks
+// the complete mat, so a broken mat cannot retain a meal indefinitely.
+pub(crate) fn picnic_source(h:&dyn Host,l:LevelRef,e:EntityRef)->Option<([i32;3],u128)>{
+ let v=e.vehicle(h)?;
+ let s=lock(&SEATS).as_ref()?.iter().copied().find(|s|s.kind==Joy::Picnic&&s.level==l&&s.entity==v&&valid_seat(h,*s))?;
+ let es=s.entity.passengers(h)?;
+ (es.len()==1&&es[0]==e&&e.level(h)==Some(l)&&e.is_alive(h)==Some(true)).then_some((s.pos,s.uuid))
+}
 pub fn join(h:&mut dyn ServerHost,e:EntityRef){
  if let Some(m)=h.mob(e){let _=m.set_no_ai(h,true);let _=m.stop(h);let _=m.set_can_pick_up_loot(h,false);}
  let _=e.set_invulnerable(h,true);let _=e.set_no_gravity(h,true);let _=e.set_saved(h,false);
@@ -213,8 +222,9 @@ fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  }
 }
 // Higher-priority work may already own the navigation; never stop it.
-pub fn interrupt(h:&mut dyn ServerHost,e:EntityRef){if is_ours(h,e){let _=e.stop_riding(h);}forget(e.id());}
+pub fn interrupt(h:&mut dyn ServerHost,e:EntityRef){super::maid_animals::cancel_home_meal(h,e.id());if is_ours(h,e){let _=e.stop_riding(h);}forget(e.id());}
 pub fn stop(h:&mut dyn ServerHost,e:EntityRef){
+ super::maid_animals::cancel_home_meal(h,e.id());
  if is_ours(h,e){let _=e.stop_riding(h);}
  if let Some(g)=prior(e.id()){
   if g.uuid==e.known_uuid(h).unwrap_or(0)&&e.level(h)==Some(g.level)&&h.mob(e).is_some_and(|m|m.navigation_speed(h).is_some_and(|s|(s-SPEED).abs()<0.0001)){

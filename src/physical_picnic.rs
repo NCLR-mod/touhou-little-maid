@@ -191,7 +191,9 @@ fn encode(h: &dyn Host, food: &Food) -> Option<Compound> {
     Some([(STORAGE.into(), Tag::Compound(raw))].into())
 }
 fn insert(h: &dyn Host, food: &mut Food, stack: &ItemStack) -> u32 {
-    if !edible(h, stack) { return 0; }
+    if !edible(h, stack) {
+        return 0;
+    }
     let mut left = stack.count();
     let max = cap(h, stack);
     let resource = ItemResource::of(stack);
@@ -217,6 +219,249 @@ fn insert(h: &dyn Host, food: &mut Food, stack: &ItemStack) -> u32 {
         }
     }
     stack.count() - left
+}
+// Food is physically transferred before native use. Keep exact affected
+// local bag slots for the original hand-memory restore; never overwrite a
+// slot that another operation has changed. All inventory changes are
+// journaled in a strict server transaction, with the BE replacement last.
+use super::maid_inventory as inv;
+#[derive(Clone)]
+pub(crate) struct BorrowedHand {
+    held: ItemStack,
+    slots: Vec<(usize, Option<ItemStack>, Option<ItemStack>)>,
+}
+impl BorrowedHand {
+    fn plan(
+        h: &dyn Host,
+        bag: &StackList<ItemResource>,
+        held: &ItemStack,
+    ) -> Option<(Self, StackList<ItemResource>)> {
+        let (next, left) = inv::pickup_plan(h, bag, held)?;
+        if left != 0 {
+            return None;
+        }
+        let slots = inv::bag_indices(inv::local_capacity(h, bag))
+            .filter_map(|i| {
+                let before = inv::peek(bag, i);
+                let after = inv::peek(&next, i);
+                (before != after).then_some((i, before, after))
+            })
+            .collect::<Vec<_>>();
+        (!slots.is_empty()).then_some((
+            Self {
+                held: held.clone(),
+                slots,
+            },
+            next,
+        ))
+    }
+    fn restore(
+        &self,
+        h: &dyn Host,
+        d: &StackList<ItemResource>,
+    ) -> Option<StackList<ItemResource>> {
+        let cap = inv::local_capacity(h, d);
+        let mut next = d.clone();
+        for (i, before, after) in &self.slots {
+            if !inv::bag_indices(cap).any(|j| j == *i)
+                || inv::peek(d, *i).as_ref() != after.as_ref()
+            {
+                return None;
+            }
+            if next.len() <= *i {
+                next.resize(*i + 1, None);
+            }
+            next[*i] = before.as_ref().map(|s| (ItemResource::of(s), s.count()));
+        }
+        Some(next)
+    }
+    pub(crate) fn valid(&self, h: &mut dyn ServerHost, e: EntityRef) -> bool {
+        inv::storage(h, e.id())
+            .ok()
+            .is_some_and(|d| self.restore(h, &d).is_some())
+    }
+}
+pub(crate) fn meal_candidates(h: &dyn Host, l: LevelRef, c: [i32; 3]) -> Vec<(usize, ItemStack)> {
+    if !intact(h, l, c) {
+        return Vec::new();
+    }
+    h.block_entity(l, c)
+        .and_then(|be| be.data(h))
+        .and_then(|d| decode(h, &d))
+        .map(|f| {
+            f.into_iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.map(|s| (i, s)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn extract_one(food: &mut Food, i: usize, expected: &ItemStack) -> Option<ItemStack> {
+    let old = food.get(i)?.as_ref()?;
+    if old != expected || old.count() == 0 {
+        return None;
+    }
+    let mut one = old.clone();
+    one.set_count(1).ok()?;
+    food[i] = if old.count() == 1 {
+        None
+    } else {
+        let mut left = old.clone();
+        left.set_count(old.count() - 1).ok()?;
+        Some(left)
+    };
+    Some(one)
+}
+fn replace_storage(h: &dyn Host, mut raw: Compound, food: &Food) -> Option<Compound> {
+    raw.extend(encode(h, food)?);
+    Some(raw)
+}
+fn move_hand(
+    h: &mut dyn ServerHost,
+    tx: &Transaction,
+    e: EntityRef,
+    slot: EquipmentSlot,
+    before: Option<&ItemStack>,
+    after: Option<&ItemStack>,
+) -> Result<(), ()> {
+    let li = h.living(e).ok_or(())?;
+    let place = ItemPlace::Strict(Box::new(ItemPlace::Equipment {
+        entity: e.id(),
+        slot,
+    }));
+    if li.equipment(h, slot).as_ref() != before || place.stack(h).as_ref() != before {
+        return Err(());
+    }
+    if let Some(old) = before {
+        if place.extract(h, tx, &ItemResource::of(old), old.count()) != old.count()
+            || place.stack(h).is_some()
+        {
+            return Err(());
+        }
+    }
+    if let Some(new) = after {
+        if place.insert(h, tx, &ItemResource::of(new), new.count()) != new.count() {
+            return Err(());
+        }
+    }
+    if li.equipment(h, slot).as_ref() != after || place.stack(h).as_ref() != after {
+        return Err(());
+    }
+    Ok(())
+}
+pub(crate) fn take_for_meal(
+    h: &mut dyn ServerHost,
+    l: LevelRef,
+    c: [i32; 3],
+    e: EntityRef,
+    slot: EquipmentSlot,
+    index: usize,
+    expected: &ItemStack,
+) -> Option<(ItemStack, Option<BorrowedHand>)> {
+    if e.level(h) != Some(l) || !intact(h, l, c) {
+        return None;
+    }
+    let be = h.block_entity(l, c)?;
+    let raw = be.data(h)?;
+    let mut food = decode(h, &raw)?;
+    let one = extract_one(&mut food, index, expected)?;
+    let next = replace_storage(h, raw.clone(), &food)?;
+    let li = h.living(e)?;
+    let held = li.equipment(h, slot);
+    let planned = if let Some(old) = held.as_ref() {
+        let original = inv::storage(h, e.id()).ok()?;
+        let (borrow, bag) = BorrowedHand::plan(h, &original, old)?;
+        Some((borrow, original, bag))
+    } else {
+        None
+    };
+    h.transaction(|h, tx| {
+        if be.data(h).as_ref() != Some(&raw) {
+            return Err(());
+        }
+        if let Some((_, old, bag)) = &planned {
+            if !inv::storage_unchanged(&inv::storage(h, e.id()).map_err(|_| ())?, old) {
+                return Err(());
+            }
+            inv::BAG
+                .set(h, Holder::Entity(e.id()), bag.clone())
+                .map_err(|_| ())?;
+        }
+        move_hand(h, tx, e, slot, held.as_ref(), Some(&one))?;
+        if be.replace_data(h, next) != Ok(true) {
+            return Err(());
+        }
+        Ok::<(), ()>(())
+    })
+    .ok()?;
+    Some((one, planned.map(|(borrow, _, _)| borrow)))
+}
+// Abort only if the original mat/seat is still valid. If it is broken,
+// full, or the bag changed, leave the real food in the hand and displaced
+// gear in the bag instead of fabricating a return or losing the item.
+pub(crate) fn return_meal(
+    h: &mut dyn ServerHost,
+    l: LevelRef,
+    c: [i32; 3],
+    e: EntityRef,
+    slot: EquipmentSlot,
+    one: &ItemStack,
+    borrow: Option<&BorrowedHand>,
+) -> bool {
+    if !intact(h, l, c) {
+        return false;
+    }
+    let Some(be) = h.block_entity(l, c) else {
+        return false;
+    };
+    let Some(raw) = be.data(h) else { return false };
+    let Some(mut food) = decode(h, &raw) else {
+        return false;
+    };
+    if insert(h, &mut food, one) != one.count() {
+        return false;
+    }
+    let Some(next) = replace_storage(h, raw.clone(), &food) else {
+        return false;
+    };
+    h.transaction(|h, tx| {
+        if be.data(h).as_ref() != Some(&raw) {
+            return Err(());
+        }
+        if let Some(b) = borrow {
+            let current = inv::storage(h, e.id()).map_err(|_| ())?;
+            let bag = b.restore(h, &current).ok_or(())?;
+            inv::BAG
+                .set(h, Holder::Entity(e.id()), bag)
+                .map_err(|_| ())?;
+        }
+        move_hand(h, tx, e, slot, Some(one), borrow.map(|b| &b.held))?;
+        if be.replace_data(h, next) != Ok(true) {
+            return Err(());
+        }
+        Ok::<(), ()>(())
+    })
+    .is_ok()
+}
+pub(crate) fn finish_meal_hand(
+    h: &mut dyn ServerHost,
+    e: EntityRef,
+    slot: EquipmentSlot,
+    one: &ItemStack,
+    borrow: Option<&BorrowedHand>,
+) -> bool {
+    h.transaction(|h, tx| {
+        if let Some(b) = borrow {
+            let current = inv::storage(h, e.id()).map_err(|_| ())?;
+            let bag = b.restore(h, &current).ok_or(())?;
+            inv::BAG
+                .set(h, Holder::Entity(e.id()), bag)
+                .map_err(|_| ())?;
+        }
+        move_hand(h, tx, e, slot, Some(one), borrow.map(|b| &b.held))?;
+        Ok::<(), ()>(())
+    })
+    .is_ok()
 }
 fn stored_basket(d: Compound) -> Option<ItemStack> {
     let mut stack = ItemStack::of(*KEY.get()?);
@@ -520,8 +765,8 @@ impl BlockEntityPart for Mat {
                     e.draw.rotate_about([1., 0., 0.], 90., [0.; 3]);
                     e.draw.scale([0.4; 3]);
                     let _ = e.draw.item(st, ItemDisplayContext::Fixed, None, 0);
-                // Do not freeze item animation or glint inside a retained buffer.
-                drawn = false;
+                    // Do not freeze item animation or glint inside a retained buffer.
+                    drawn = false;
                     e.draw.pop();
                 }
             }
@@ -645,4 +890,67 @@ pub fn maintain(h: &mut dyn ServerHost, l: LevelRef) {
             let _ = l.destroy_block(h, c, false, None, false);
         }
     }
+}
+
+#[test]
+fn picnic_one_food_and_full_displaced_hand_plan_preserve_exact_components() {
+    use mod_api::prelude::ItemsHost;
+    let mut h = mod_api::testing::FakeHost::new();
+    let apple = Identifier::parse_namespaced("minecraft:apple").unwrap();
+    let stone = Identifier::parse_namespaced("minecraft:stone").unwrap();
+    h.registries
+        .resolve_items([apple.clone(), stone.clone()])
+        .unwrap();
+    h.registries.item_component(
+        "minecraft:apple",
+        "minecraft:food",
+        Tag::Compound([("nutrition".into(), Tag::Int(4))].into()),
+    );
+    let a = items::tagged(
+        &h,
+        ItemStack::new(h.item_key(&apple).unwrap(), 3).unwrap(),
+        [("test".into(), Tag::Int(42))].into(),
+    )
+    .unwrap();
+    let mut foods: Food = std::array::from_fn(|_| None);
+    foods[2] = Some(a.clone());
+    let mut wrong = a.clone();
+    wrong.set_count(2).unwrap();
+    assert!(extract_one(&mut foods, 2, &wrong).is_none());
+    assert_eq!(foods[2], Some(a.clone()));
+    let one = extract_one(&mut foods, 2, &a).unwrap();
+    assert_eq!(one.count(), 1);
+    assert!(ItemResource::of(&a).matches(&one));
+    assert_eq!(foods[2].as_ref().unwrap().count(), 2);
+    assert_eq!(insert(&h, &mut foods, &one), 1);
+    assert_eq!(foods[2], Some(a));
+    let held = ItemStack::new(h.item_key(&stone).unwrap(), 3).unwrap();
+    let res = ItemResource::of(&held);
+    let indices = inv::bag_indices(9).collect::<Vec<_>>();
+    let mut bag: StackList<ItemResource> = Vec::new();
+    bag.resize(indices.last().unwrap() + 1, None);
+    for (i, &idx) in indices.iter().enumerate() {
+        bag[idx] = Some((
+            res.clone(),
+            if i == 0 {
+                63
+            } else if i == 1 {
+                62
+            } else {
+                64
+            },
+        ));
+    }
+    let (memory, stored) = BorrowedHand::plan(&h, &bag, &held).unwrap();
+    assert_eq!(memory.slots.len(), 2);
+    assert_eq!(inv::peek(&stored, indices[0]).unwrap().count(), 64);
+    assert_eq!(inv::peek(&stored, indices[1]).unwrap().count(), 64);
+    assert!(inv::storage_unchanged(
+        &memory.restore(&h, &stored).unwrap(),
+        &bag
+    ));
+    let mut tampered = stored.clone();
+    tampered[indices[0]] = Some((res.clone(), 63));
+    assert!(memory.restore(&h, &tampered).is_none());
+    assert!(BorrowedHand::plan(&h, &stored, &held).is_none());
 }

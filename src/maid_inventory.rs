@@ -578,6 +578,39 @@ pub fn finish_work_meal(h:&mut dyn ServerHost,e:EntityRef,point:i32)->bool{
  })else{return false};
  if next!=old{update_favor_attributes(h,e,next);true}else{false}
 }
+// Original HomeMeal cooldown is independent from both WorkMeal and
+// OnHomeMeal. FavorabilityManager.apply(Type, point) records zero too.
+fn home_meal_counter_ready(d:&Compound)->bool{
+ match d.get(&"home_meal".into()){None=>true,Some(Tag::Int(n))=>*n<=0,_=>false}
+}
+pub fn home_meal_ready(h:&mut dyn ServerHost,e:EntityRef)->bool{
+ FAVOR_CD.get_existing(h,Holder::Entity(e.id())).is_ok_and(|d|d.is_none_or(|d|home_meal_counter_ready(&d)))
+}
+fn home_meal_counter(d:&mut Compound,old:i32,point:i32)->Option<i32>{
+ if !home_meal_counter_ready(d)||!(0..=9).contains(&point){return None}
+ d.insert("home_meal".into(),Tag::Int(1200));
+ Some(old.saturating_add(point).clamp(0,384))
+}
+pub fn finish_home_meal(h:&mut dyn ServerHost,e:EntityRef,point:i32)->bool{
+ let holder=Holder::Entity(e.id());
+ let Ok((old,next))=h.transaction(|h,_|{
+  let old=FAVOR.get_existing(h,holder).map_err(|_|())?.unwrap_or(0);
+  let mut d=FAVOR_CD.get_existing(h,holder).map_err(|_|())?.unwrap_or_default();
+  let next=home_meal_counter(&mut d,old,point).ok_or(())?;
+  FAVOR_CD.set(h,holder,d).map_err(|_|())?;
+  if next!=old{FAVOR.set(h,holder,next).map_err(|_|())?;}
+  Ok::<(i32,i32),()>((old,next))
+ })else{return false};
+ if next!=old{update_favor_attributes(h,e,next);true}else{false}
+}
+#[test]fn original_home_meal_independent_cooldown_even_zero(){
+ let mut d:Compound=[("meal".into(),Tag::Int(3600)),("on_home_meal".into(),Tag::Int(24000))].into();
+ assert!(home_meal_counter_ready(&d));assert_eq!(home_meal_counter(&mut d,100,0),Some(100));
+ assert_eq!(d.get(&"home_meal".into()),Some(&Tag::Int(1200)));
+ assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(3600)));assert!(!home_meal_counter_ready(&d));
+ d.insert("home_meal".into(),Tag::Int(0));assert_eq!(home_meal_counter(&mut d,383,4),Some(384));
+ assert!(CD_KEYS.contains(&"home_meal")&&CD_KEYS.contains(&"on_home_meal"));
+}
 // Source STEAL_EDIBLE_BLOCK is independent from the work meal: consuming
 // an actual cake bite can grant one point at most once every 3600 ticks.
 fn edible_counter(d:&mut Compound,old:i32)->Option<i32>{
@@ -654,7 +687,7 @@ pub fn apply_jizo(host:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->b
 }
 
 /// Simulate an exact-component insertion without modifying the world.
-fn pickup_plan(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack)->Option<(StackList<ItemResource>,u32)>{
+pub(crate) fn pickup_plan(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack)->Option<(StackList<ItemResource>,u32)>{
  let cap=local_capacity(host,data);
  let resource=ItemResource::of(stack);
  let mut next=data.clone();
@@ -870,7 +903,7 @@ static FAVOR_CD:AttachmentType<Compound>=AttachmentType{
  codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),
  copy_on_death:false,sync:false
 };
-const CD_KEYS:[&str;9]=["meal","sleep","play","gomoku","death","bookshelf","computer","keyboard","edible_block"];
+const CD_KEYS:[&str;11]=["meal","sleep","play","gomoku","death","bookshelf","computer","keyboard","edible_block","on_home_meal","home_meal"];
 fn meal_ready(h:&mut dyn ServerHost,e:EntityRef)->bool{favor(h,e.id())<384&&cd_get(h,e.id(),"meal")<=0}
 fn cd_get(host:&mut dyn ServerHost,id:u32,key:&str)->i32 {
  let holder=Holder::Entity(id);
@@ -1178,4 +1211,21 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
  let ids=bag_indices(45).collect::<Vec<_>>();assert_eq!(ids.len(),45);assert!(!ids.contains(&PACK_INDEX));assert!(ids.iter().all(|i|!((BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(i)||*i>=200)));
  assert_eq!(bag_offset(45,1),36);assert_eq!(bag_offset(33,1),0);
  assert_eq!(bag_indices(9).collect::<Vec<_>>(),(0..9).collect::<Vec<_>>());
+}
+
+#[test]fn native_home_meal_cooldown_survives_nbt_and_expires_at_1200(){
+ let mut h=mod_api::testing::FakeHost::new();
+ h.level.entity(801,"minecraft:villager").living=true;
+ let e=(&h as &dyn ServerHost).entity(801).unwrap();let holder=Holder::Entity(801);
+ FAVOR_CD.set(&mut h as &mut dyn ServerHost,holder,[("meal".into(),Tag::Int(3600)),("on_home_meal".into(),Tag::Int(24000))].into()).unwrap();
+ assert!(home_meal_ready(&mut h,e));assert!(!finish_home_meal(&mut h,e,0));
+ assert!(!home_meal_ready(&mut h,e));
+ let saved=h.attachments.to_nbt();h.attachments=mod_api::Attachments::from_nbt(saved);
+ assert!(!home_meal_ready(&mut h,e));
+ for _ in 0..119{favor_tick(&mut h,e);}
+ assert!(!home_meal_ready(&mut h,e));favor_tick(&mut h,e);
+ assert!(home_meal_ready(&mut h,e));
+ let d=FAVOR_CD.get_existing(&mut h as &mut dyn ServerHost,holder).unwrap().unwrap();
+ assert_eq!(d.get(&"on_home_meal".into()),Some(&Tag::Int(22800)));
+ assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(2400)));
 }

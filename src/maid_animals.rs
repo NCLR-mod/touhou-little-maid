@@ -732,18 +732,38 @@ pub fn breath_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>){
 // at 8a3ac5e9. NCLR's native mob use pose does not time out or consume,
 // so the explicit validated clock commits one real food and its effects.
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum MealKind{Heal,Work}
+enum MealKind{Heal,Work,Home}
+struct HomeMeal{cell:[i32;3],seat:u128,borrow:Option<super::physical_picnic::BorrowedHand>}
 struct HealMeal{
  kind:MealKind,maid:EntityRef,uuid:u128,owner:u128,level:LevelRef,hand:Hand,slot:EquipmentSlot,
  stack:ItemStack,origin:FoodPlace,borrowed:Option<ItemStack>,start:i64,end:i64,
- total:f32,plan:ConsumePlan,remainder:Option<ItemStack>,sound:String,
+ total:f32,plan:ConsumePlan,remainder:Option<ItemStack>,sound:String,home:Option<HomeMeal>,
 }
 static HEAL_MEALS:LazyLock<Mutex<HashMap<u32,HealMeal>>>=LazyLock::new(||Mutex::new(HashMap::new()));
 static HEAL_NEXT:LazyLock<Mutex<HashMap<u32,(u128,i64)>>>=LazyLock::new(||Mutex::new(HashMap::new()));
+static HOME_NEXT:LazyLock<Mutex<HashMap<u32,(u128,i64)>>>=LazyLock::new(||Mutex::new(HashMap::new()));
 static WORK_NEXT:LazyLock<Mutex<HashMap<u32,(u128,i64)>>>=LazyLock::new(||Mutex::new(HashMap::new()));
 fn meals()->std::sync::MutexGuard<'static,HashMap<u32,HealMeal>>{HEAL_MEALS.lock().unwrap_or_else(|e|e.into_inner())}
 pub fn heal_meal_active(id:u32)->bool{meals().contains_key(&id)}
 pub fn heal_meal_any()->bool{!meals().is_empty()}
+pub fn home_meal_active(id:u32)->bool{meals().get(&id).is_some_and(|b|b.kind==MealKind::Home)}
+pub fn cancel_home_meal(h:&mut dyn ServerHost,id:u32){
+ let b={let mut m=meals();if m.get(&id).is_some_and(|b|b.kind==MealKind::Home){m.remove(&id)}else{None}};
+ if let Some(b)=b{meal_abort(h,&b);}
+}
+fn home_meal_point(total:f32,roll:i32)->Option<i32>{
+ if !total.is_finite()||total<=0.||total>128.||!(0..15).contains(&roll){return None}
+ let point=total.round() as i32/15;
+ let tail=total-point as f32*15.;
+ Some(point+i32::from(tail>0.&&(roll as f32)<tail))
+}
+fn home_meal_seat(h:&dyn Host,b:&HealMeal)->bool{
+ b.home.as_ref().is_some_and(|m|super::maid_joy::picnic_source(h,b.level,b.maid)==Some((m.cell,m.seat)))
+}
+fn home_meal_allowed(h:&mut dyn ServerHost,b:&HealMeal)->bool{
+ super::maid_schedule::current(h,b.level,b.maid.id())==super::maid_schedule::Phase::Leisure
+ &&inv::home_meal_ready(h,b.maid)&&home_meal_seat(h,b)
+}
 fn work_meal_point(total:f32,roll:i32)->Option<i32>{
  (total.is_finite()&&total>0.&&total<=128.&&(0..100).contains(&roll)).then(||i32::from((roll as f32)>=total))
 }
@@ -755,7 +775,7 @@ fn work_meal_allowed(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef)->bool{
 pub fn heal_meal_needed(hp:f32,max:f32)->bool{hp.is_finite()&&max.is_finite()&&hp>0.&&max-hp>=2.}
 fn heal_blacklisted(name:&str)->bool{matches!(name,"minecraft:pufferfish"|"minecraft:poisonous_potato"|"minecraft:rotten_flesh"|"minecraft:spider_eye")}
 fn heal_amount(total:f32,roll:i32)->f32{if total.is_finite()&&total>0.&&total<=128.&&(0..5).contains(&roll)&&(roll as f32)<total{(total/5.).max(1.)}else{0.}}
-fn meal_blacklisted(kind:MealKind,name:&str)->bool{heal_blacklisted(name)||(kind==MealKind::Work&&name=="minecraft:chorus_fruit")}
+fn meal_blacklisted(kind:MealKind,name:&str)->bool{heal_blacklisted(name)||(matches!(kind,MealKind::Work|MealKind::Home)&&name=="minecraft:chorus_fruit")}
 fn meal_food(h:&dyn Host,kind:MealKind,place:FoodPlace,stack:ItemStack)->Option<OwnerFood>{
  let name=stack.item().id(h);
  if meal_blacklisted(kind,&name){return None}
@@ -768,6 +788,7 @@ fn meal_identity(h:&mut dyn ServerHost,b:&HealMeal)->bool{
 }
 fn meal_hand(h:&dyn ServerHost,b:&HealMeal)->bool{h.living(b.maid).and_then(|l|l.equipment(h,b.slot)).as_ref()==Some(&b.stack)}
 fn meal_bag(h:&mut dyn ServerHost,b:&HealMeal)->bool{
+ if let Some(m)=&b.home{return m.borrow.as_ref().is_none_or(|b0|b0.valid(h,b.maid));}
  let FoodPlace::Bag(index)=b.origin else{return true};
  inv::storage(h,b.maid.id()).is_ok_and(|d|inv::bag_indices(inv::local_capacity(h,&d)).any(|i|i==index)&&inv::peek(&d,index).as_ref()==b.borrowed.as_ref())
 }
@@ -790,16 +811,21 @@ fn meal_exchange(h:&mut dyn ServerHost,e:EntityRef,slot:EquipmentSlot,index:usiz
  }).is_ok()
 }
 fn meal_stop_pose(h:&mut dyn ServerHost,b:&HealMeal){
+ if b.kind==MealKind::Home&&meal_identity(h,b){super::rig::home_food_pose(h,b.maid,0);}
  if meal_identity(h,b)&&meal_hand(h,b){if let Some(l)=h.living(b.maid){if l.used_item_hand(h)==Some(b.hand){let _=l.release_using_item(h);}}}
 }
 fn meal_abort(h:&mut dyn ServerHost,b:&HealMeal){
  meal_stop_pose(h,b);
  if !meal_identity(h,b)||!meal_hand(h,b)||!meal_bag(h,b)||h.living(b.maid).and_then(|l|l.alive(h))!=Some(true){return}
+ if let Some(m)=&b.home{
+  if home_meal_seat(h,b){let _=super::physical_picnic::return_meal(h,b.level,m.cell,b.maid,b.slot,&b.stack,m.borrow.as_ref());}
+  return
+ }
  if let FoodPlace::Bag(index)=b.origin{let _=meal_exchange(h,b.maid,b.slot,index,Some(&b.stack),b.borrowed.as_ref(),b.borrowed.as_ref(),Some(&b.stack));}
 }
 pub fn cancel_heal_meal(h:&mut dyn ServerHost,id:u32){let b=meals().remove(&id);if let Some(b)=b{meal_abort(h,&b);}}
-pub fn forget_heal_meal(h:&mut dyn ServerHost,id:u32){cancel_heal_meal(h,id);HEAL_NEXT.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);WORK_NEXT.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);}
-pub fn reset_heal_meals(){meals().clear();HEAL_NEXT.lock().unwrap_or_else(|e|e.into_inner()).clear();WORK_NEXT.lock().unwrap_or_else(|e|e.into_inner()).clear();}
+pub fn forget_heal_meal(h:&mut dyn ServerHost,id:u32){cancel_heal_meal(h,id);HEAL_NEXT.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);WORK_NEXT.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);HOME_NEXT.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);}
+pub fn reset_heal_meals(){meals().clear();HEAL_NEXT.lock().unwrap_or_else(|e|e.into_inner()).clear();WORK_NEXT.lock().unwrap_or_else(|e|e.into_inner()).clear();HOME_NEXT.lock().unwrap_or_else(|e|e.into_inner()).clear();}
 pub fn stop_all_heal_meals(h:&mut dyn ServerHost){let all:Vec<_>=meals().drain().map(|(_,b)|b).collect();for b in all{meal_abort(h,&b);}}
 fn self_meal_delay(r:i32)->i64{50+i64::from(r.clamp(0,49))}
 pub fn start_heal_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
@@ -807,6 +833,36 @@ pub fn start_heal_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)-
 }
 pub fn start_work_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
  start_meal(h,l,e,owner,MealKind::Work)
+}
+pub fn start_home_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128)->bool{
+ if home_meal_active(e.id()){return true}
+ if heal_meal_active(e.id())||meals().len()>=256||breath_active(e.id())||e.is_under_water(h)!=Some(false)||!inv::home_meal_ready(h,e){return false}
+ if super::maid_schedule::current(h,l,e.id())!=super::maid_schedule::Phase::Leisure{return false}
+ let (Some(li),Some(uuid),Some(now),Some((cell,seat)))=(h.living(e),e.uuid(h),l.game_time(h),super::maid_joy::picnic_source(h,l,e))else{return false};
+ if li.alive(h)!=Some(true)||li.is_sleeping(h)!=Some(false)||li.used_item_hand(h).is_some(){return false}
+ {let mut next=HOME_NEXT.lock().unwrap_or_else(|e|e.into_inner());
+  if next.get(&e.id()).is_some_and(|(u,n)|*u==uuid&&now<*n&&*n-now<=50){return false}
+  if next.len()>=512&&!next.contains_key(&e.id()){return false}
+  next.insert(e.id(),(uuid,now.saturating_add(50)));
+ }
+ let (hand,slot)=if li.equipment(h,EquipmentSlot::MainHand).is_none(){(Hand::Main,EquipmentSlot::MainHand)}else{(Hand::Off,EquipmentSlot::OffHand)};
+ let mut candidates=super::physical_picnic::meal_candidates(h,l,cell).into_iter()
+  .filter_map(|(i,s)|meal_food(h,MealKind::Home,FoodPlace::Hand(slot),s).map(|f|(i,f))).collect::<Vec<_>>();
+ if candidates.is_empty(){return false}
+ let index=l.with_random(h,|r|r.next_int_bound(candidates.len()as i32).unwrap_or(-1)).unwrap_or(-1);
+ if index<0||index as usize>=candidates.len(){return false}
+ let (index,f)=candidates.swap_remove(index as usize);
+ let Some((one,borrow))=super::physical_picnic::take_for_meal(h,l,cell,e,slot,index,&f.stack)else{return false};
+ let total=f.nutrition as f32*(1.+2.*f.saturation);
+ let mut b=HealMeal{kind:MealKind::Home,maid:e,uuid,owner,level:l,hand,slot,stack:one,origin:FoodPlace::Hand(slot),borrowed:None,start:now,end:now,total,plan:f.plan,remainder:f.remainder,sound:f.sound,home:Some(HomeMeal{cell,seat,borrow})};
+ if !li.start_using_item(h,hand){meal_abort(h,&b);return false}
+ let Some(duration)=li.item_use_remaining(h).filter(|n|(1..=200).contains(n))else{meal_abort(h,&b);return false};
+ if li.used_item_hand(h)!=Some(hand)||!meal_hand(h,&b)||!meal_bag(h,&b){meal_abort(h,&b);return false}
+ let drink=ItemResource::of(&b.stack).value(h,&ComponentId::new("minecraft:consumable").unwrap()).is_some_and(|v|match v{
+  Tag::Compound(c)=>tag_text(c.get(&"animation".into())).is_some_and(|a|a=="drink"||a=="minecraft:drink"),_=>false});
+ let mode=match (hand,drink){(Hand::Main,false)=>1,(Hand::Off,false)=>2,(Hand::Main,true)=>3,(Hand::Off,true)=>4};
+ super::rig::home_food_pose(h,e,mode);
+ b.end=now.saturating_add(i64::from(duration));meals().insert(e.id(),b);true
 }
 fn start_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128,kind:MealKind)->bool{
  if heal_meal_active(e.id()){return true}
@@ -840,7 +896,7 @@ fn start_meal(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128,kind:MealK
   if !meal_exchange(h,e,slot,index,borrowed.as_ref(),Some(&f.stack),Some(&f.stack),borrowed.as_ref()){return false}
  }
  let total=f.nutrition as f32*(1.+2.*f.saturation);
- let mut b=HealMeal{kind,maid:e,uuid,owner,level:l,hand,slot,stack:f.stack,origin:f.place,borrowed,start:now,end:now,total,plan:f.plan,remainder:f.remainder,sound:f.sound};
+ let mut b=HealMeal{kind,maid:e,uuid,owner,level:l,hand,slot,stack:f.stack,origin:f.place,borrowed,start:now,end:now,total,plan:f.plan,remainder:f.remainder,sound:f.sound,home:None};
  if !li.start_using_item(h,hand){meal_abort(h,&b);return false}
  let Some(duration)=li.item_use_remaining(h).filter(|n|(1..=200).contains(n))else{meal_abort(h,&b);return false};
  if li.used_item_hand(h)!=Some(hand)||!meal_hand(h,&b)||!meal_bag(h,&b){meal_abort(h,&b);return false}
@@ -856,16 +912,23 @@ pub fn heal_meal_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>,par
   if li.alive(h)!=Some(true)||crate::owner_id(h,id)!=Some(b.owner)||blocked.contains(&id)||
     crate::waiting(h,id)||inv::standing(h,id)||li.is_sleeping(h)!=Some(false)||b.maid.is_under_water(h)!=Some(false)||
     (b.kind==MealKind::Work&&(!work_meal_allowed(h,l,b.maid)||li.health(h).zip(li.max_health(h)).is_some_and(|(hp,max)|heal_meal_needed(hp,max))))||
+    (b.kind==MealKind::Home&&!home_meal_allowed(h,&b))||
     !valid_breath_clock(b.start,b.end,now)||!meal_hand(h,&b)||!meal_bag(h,&b)||li.used_item_hand(h)!=Some(b.hand){meal_abort(h,&b);continue}
   if now<b.end{
    if let Some(m)=h.mob(b.maid){m.stop(h);let _=m.set_target(h,None);}
    meals().insert(id,b);continue
   }
   let Some(at)=b.maid.position(h)else{meal_abort(h,&b);continue};
+  if let Some(m)=&b.home{if !super::physical_picnic::intact(h,l,m.cell){meal_abort(h,&b);continue}}
   meal_stop_pose(h,&b);
   if li.used_item_hand(h).is_some(){meal_abort(h,&b);continue}
   let mut remainder=b.remainder.clone();
-  let one=match b.origin{
+  let one=if let Some(m)=&b.home{
+    if !super::physical_picnic::finish_meal_hand(h,b.maid,b.slot,&b.stack,m.borrow.as_ref()){
+     meal_abort(h,&b);continue
+    }
+    b.stack.clone()
+  }else{match b.origin{
    FoodPlace::Bag(index)=>{
     let mut one=b.stack.clone();if one.set_count(1).is_err(){meal_abort(h,&b);continue}
     let left=if b.stack.count()>1{let mut s=b.stack.clone();if s.set_count(b.stack.count()-1).is_err(){meal_abort(h,&b);continue}Some(s)}else{remainder.take()};
@@ -874,7 +937,7 @@ pub fn heal_meal_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>,par
     }one
    }
    FoodPlace::Hand(slot)=>{let Some(one)=take_food(h,b.maid,FoodPlace::Hand(slot),&b.stack)else{meal_abort(h,&b);continue};one}
-  };
+  }};
   // Heal after committed one-food consumption, unlike a speculative
   // start-time heal that can be exploited by interrupting/repeating use.
   if b.kind==MealKind::Heal{
@@ -883,6 +946,9 @@ pub fn heal_meal_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>,par
    if amount>0.&&li.heal(h,amount)&&li.health(h).is_some_and(|v|v>prior){
     if let Some(key)=particle{let mut p=ParticleOptions::simple(key);p.color=[0.9,0.1,0.1,1.0];let _=l.send_particles(h,&p,None,[at[0],at[1]+0.9,at[2]],[0.35,0.5,0.35],0.02,8);}
    }
+  }else if b.kind==MealKind::Home{
+   let point=l.with_random(h,|r|home_meal_point(b.total,r.next_int_bound(15).unwrap_or(-1))).flatten().unwrap_or(0);
+   if inv::finish_home_meal(h,b.maid,point){if let Some(k)=heart{let _=l.send_particles(h,&ParticleOptions::simple(k),None,[at[0],at[1]+1.2,at[2]],[0.25,0.2,0.25],0.,3);}}
   }else{
    // Keep the source's deliberately inverted roll: roll < total yields 0.
    // Commit the cooldown even if the roll awards zero.
@@ -892,7 +958,7 @@ pub fn heal_meal_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>,par
   for i in 0..b.plan.count{let _=li.apply_consume_effect(h,&one,i);}
   if let Some(r)=remainder{return_owner_food(h,l,b.maid,at,b.origin,r);}
   let _=b.maid.play_sound(h,&b.sound,0.8,1.);
-  {let map=if b.kind==MealKind::Heal{&HEAL_NEXT}else{&WORK_NEXT};let mut next=map.lock().unwrap_or_else(|e|e.into_inner());if let Some((u,t))=next.get_mut(&id){if *u==b.uuid{*t=(*t).max(now.saturating_add(40));}}}
+  {let map=match b.kind{MealKind::Heal=>&HEAL_NEXT,MealKind::Work=>&WORK_NEXT,MealKind::Home=>&HOME_NEXT};let mut next=map.lock().unwrap_or_else(|e|e.into_inner());if let Some((u,t))=next.get_mut(&id){if *u==b.uuid{*t=(*t).max(now.saturating_add(40));}}}
  }
 }
 #[test]fn original_work_meal_probability_boundaries(){
@@ -911,4 +977,13 @@ pub fn heal_meal_tick(h:&mut dyn ServerHost,l:LevelRef,blocked:&HashSet<u32>,par
  assert_eq!(heal_amount(f32::NAN,0),0.);assert_eq!(heal_amount(0.,0),0.);
  for k in ["minecraft:pufferfish","minecraft:poisonous_potato","minecraft:rotten_flesh","minecraft:spider_eye"]{assert!(heal_blacklisted(k));}
  assert!(!heal_blacklisted("minecraft:cooked_beef"));
+}
+
+#[test]fn original_home_meal_probability_and_blacklist(){
+ assert_eq!(home_meal_point(20.,4),Some(2));assert_eq!(home_meal_point(20.,5),Some(1));
+ assert_eq!(home_meal_point(34.2,4),Some(3));assert_eq!(home_meal_point(34.2,5),Some(2));
+ assert_eq!(home_meal_point(14.8,14),Some(1));assert_eq!(home_meal_point(4.,4),Some(0));
+ assert_eq!(home_meal_point(f32::NAN,0),None);assert_eq!(home_meal_point(4.,15),None);
+ for name in ["minecraft:pufferfish","minecraft:poisonous_potato","minecraft:rotten_flesh","minecraft:spider_eye","minecraft:chorus_fruit"]{assert!(meal_blacklisted(MealKind::Home,name));}
+ assert!(!meal_blacklisted(MealKind::Home,"minecraft:cooked_beef"));
 }
