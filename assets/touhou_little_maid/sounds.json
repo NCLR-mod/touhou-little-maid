@@ -961,5 +961,12 @@
         "stream": true
       }
     ]
+  },
+  "entity.box": {
+    "category": "voice",
+    "subtitle": "subtitle.touhou_little_maid.entity.box",
+    "sounds": [
+      "touhou_little_maid:entity/box"
+    ]
   }
 }

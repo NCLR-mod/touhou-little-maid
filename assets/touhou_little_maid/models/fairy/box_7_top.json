@@ -1,0 +1,9 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/fairy/box_part_top.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "fairy": "touhou_little_maid:entity/cake_box/cake_box_7"
+  }
+}

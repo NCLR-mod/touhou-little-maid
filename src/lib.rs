@@ -445,11 +445,11 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();}
+    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();}
     fn player_logged_out(&self,_:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){fox_scroll_ui::forget_player(event.player);maid_beacon_ui::forget_player(event.player);}
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -482,6 +482,7 @@ impl Hooks for MaidPort {
         maid_screen::tick(host);
         altar::client_tick(host);
         fairy::client_tick(host);
+        gift_box::client_tick(host);
         let seen=SEEN.lock().unwrap_or_else(|e|e.into_inner()).take().unwrap_or_default();
         if trace { log::crumb(host, &format!("T{n} screen seen={}", seen.len())); }
         rig::prune(&seen);
@@ -581,7 +582,7 @@ impl Hooks for MaidPort {
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
         let _ = self.heal_particle.set(registrar.particle_key("minecraft:entity_effect"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
-        maid_items::register(registrar);
+        maid_items::register(registrar);gift_box::register(registrar);
         for name in ["camera","servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {
             let key=registrar.item_key(&format!("touhou_little_maid:{name}"));
             registrar.item_part(key,maid_items::ItemActions{maids:self.maids.clone()});
@@ -672,7 +673,7 @@ impl Hooks for MaidPort {
     }
 
     fn entity_leave_level(&self, host: &mut dyn ServerHost, event:&mut EntityLeaveLevelEvent<'_>) {
-        fairy_danmaku::leave(event);if event.kind==fairy::FAIRY{fairy::leave(event.entity);}range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
+        fairy_danmaku::leave(event);if event.kind==gift_box::KIND{gift_box::forget(event.entity);}if event.kind==fairy::FAIRY{fairy::leave(event.entity);}range::leave(event);rockets::leave(event);tridents::leave(event);fishing::forget(host,event.entity);
         if event.kind==MAID {
             melee::forget(event.entity);maid_animals::cancel_breath(host,event.entity);maid_animals::forget_heal_meal(host,event.entity);ranged_ai::leave(host,event.entity);
             if let Some(m)=PROTECTION.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&event.entity);}
@@ -711,6 +712,7 @@ impl Hooks for MaidPort {
         let entities:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().filter(|(_,d)|*d==dim).map(|(entity,_)|*entity).collect();
         fox_scroll::tick(host,event.level,&entities,now);
         maid_recovery::tick(host,event.level,&entities,self.heal_particle.get().copied());
+        gift_box::tick_level(host,event.level);
         if now%10!=0{maid_swim::tick(host,event.level,&entities);return;}
         scarecrow::tick(host,event.level);
         physical_picnic::maintain(host,event.level);
@@ -718,7 +720,6 @@ impl Hooks for MaidPort {
         maid_beacon::maintain(host,event.level);
         maid_joy::tick_level(host,event.level,now);
         fairy::tick(host,event.level);
-        gift_box::tick_level(host,event.level);
         altar::collect_orbs(host,event.level);
         altar::sync_display(host,event.level);
         let active:HashMap<_,_>=self.menus.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_,s)|entities.contains(&s.entity)).map(|(u,s)|(*u,*s)).collect();
