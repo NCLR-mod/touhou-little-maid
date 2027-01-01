@@ -112,6 +112,51 @@ struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="swing_anim_data.rs"] mod swing_data;
 #[path="swim_stand_anim_data.rs"] mod swim_stand_data;
 #[path="ride_anim_data.rs"] mod ride_data;
+#[path="jump_anim_data.rs"] mod jump_data;
+// Authoritative native server on-ground state. UUID payload prevents stale
+// entity IDs from selecting a jump. No motion heuristic can activate it.
+static AIRBORNE:AttachmentType<String>=AttachmentType{
+ namespace:"touhou_little_maid",name:"airborne_animation",default:String::new,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{encode:|v|Ok([("maid".into(),Tag::String(v.as_str().into()))].into()),
+ decode:|d|super::maid_items::str_tag(d,"maid").filter(|v|v.is_empty()||v.parse::<u128>().is_ok_and(|n|n!=0)).ok_or(AttachmentError::Decode)})
+};
+fn airborne_value(uuid:Option<u128>,ground:Option<bool>,alive:bool)->String{
+ if ground==Some(false)&&alive{uuid.filter(|&u|u!=0).map(|u|u.to_string()).unwrap_or_default()}else{String::new()}
+}
+pub fn sync_airborne(h:&mut dyn ServerHost,e:EntityRef){
+ if h.entity(e.id())!=Some(e){return}
+ let alive=h.living(e).and_then(|l|l.alive(h))==Some(true);
+ let v=airborne_value(e.uuid(h),e.on_ground(h),alive);
+ let holder=Holder::Entity(e.id());
+ if AIRBORNE.get_existing(h,holder).ok().flatten().unwrap_or_default()!=v{let _=AIRBORNE.set(h,holder,v);}
+}
+static JUMPS:Mutex<Option<std::collections::HashMap<u32,(u128,u32)>>>=Mutex::new(None);
+pub fn clear_jump_client(){JUMPS.lock().unwrap_or_else(|e|e.into_inner()).take();}
+fn jump_time(id:u32,partial:f32)->Option<f32>{
+ let m=JUMPS.lock().unwrap_or_else(|e|e.into_inner());
+ let &(_,start)=m.as_ref()?.get(&id)?;
+ let age=CLIENT_TICK.load(Ordering::Relaxed).wrapping_sub(start)%15;
+ Some((age as f32+if partial.is_finite(){partial.clamp(0.,1.)}else{0.})/20.)
+}
+fn jump_allowed(pose:Pose,in_water:bool,air:Option<f32>)->Option<f32>{
+ if in_water||matches!(pose,Pose::Dying|Pose::Sleeping|Pose::Swimming|Pose::Sitting){None}else{air}
+}
+fn jump_frame(time:f32,ground_speed:f32,vertical_speed:f32,main:bool,off:bool)->Frame{
+ use jump_data::*;
+ let mut frame=evaluate_clip(&JUMP,time);
+ let g=if ground_speed.is_finite(){ground_speed.max(0.)}else{0.};
+ let v=if vertical_speed.is_finite(){vertical_speed}else{0.};
+ // Source sign(v)*(1-exp(-0.1*abs(v)))*30 with explicit limit at zero.
+ let a=v.signum()*(1.-(-0.1*v.abs()).exp())*30.;
+ frame[LEFTARM].rot=[if off{30.}else{0.},0.,20.-a];
+ frame[RIGHTARM].rot=[if main{30.}else{0.},0.,a-20.];
+ frame[LEFTFOREARM].rot[0]=-a+if off{-50.}else{-80.};
+ frame[RIGHTFOREARM].rot[0]=-a+if main{-50.}else{-80.};
+ frame[DOWNBODY].rot[0]=-(g*4.).clamp(0.,40.);
+ frame[ALLBODY].rot[0]=(g*3.).clamp(0.,30.);
+ frame[CLOTHE].rot[0]=-7.5-(g*3.).clamp(0.,30.);
+ frame
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Ride{Boat,Chair}
 static RIDE:Mutex<Option<std::collections::HashMap<u32,Ride>>>=Mutex::new(None);
@@ -173,6 +218,7 @@ pub fn refresh(host:&dyn ClientHost) {
     clear_beg_client();
     clear_attack_client();
     clear_ride_client();
+    clear_jump_client();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -284,7 +330,7 @@ fn swim_stand_frame(time:f32,ground_speed:f32,head_yaw:f32)->Frame{
     frame[swim_stand_data::M_HEAD].rot=[-pitch,-0.5*y,0.];
     frame
 }
-fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->Frame {
+fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>,gear:&[Option<ItemStack>;6])->Frame {
     let l=e.living;
     // The client's animation clock advances even for custom entities whose age is not replicated.
     let age=clock;
@@ -296,6 +342,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let native_pose=l.map_or(Pose::Standing,|s|s.pose);
     let ride=ride_visual(e.id);
     let pose=native_render_pose(native_pose,wait,fishing,joy.is_some(),ride);
+    let jump=jump_allowed(pose,l.is_some_and(|s|s.is_in_water),jump_time(e.id,e.partial));
     let red=l.is_some_and(|v|v.has_red_overlay);
     let mut map=HISTORY.lock().unwrap_or_else(|e|e.into_inner());
     let h=map.get_or_insert_with(Vec::new);
@@ -320,6 +367,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         frame=if standing{swim_stand_frame(age/20.,ground_speed(e.id,e.partial),l.map_or(0.,|s|s.y_rot))}
         else{evaluate(SWIM,age/20.)};
     }
+    else if let Some(t)=jump {frame=jump_frame(t,ground_speed(e.id,e.partial),vertical_speed(e.id,e.partial),gear[4].as_ref().is_some_and(|s|s.count()>0),gear[5].as_ref().is_some_and(|s|s.count()>0));}
     else if pose==Pose::Crouching {frame=evaluate(SNEAK,age/20.);}
     else {
         let mut walk=evaluate(WALK,phase*CLIPS[WALK].length);
@@ -329,7 +377,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     if death<=0.&&pose==Pose::Sitting&&joy.is_some_and(|v|v.kind==Joy::Picnic){
         if let Some((mode,t))=home_use(e.id,e.partial){layer_home_use(&mut frame,mode,t);}
     }
-    if death<=0.&&pose==Pose::Standing&&!l.is_some_and(|s|s.is_in_water)&&aim_pose(e.id).is_none()&&swing_time.is_none() {
+    if death<=0.&&pose==Pose::Standing&&jump.is_none()&&!l.is_some_and(|s|s.is_in_water)&&aim_pose(e.id).is_none()&&swing_time.is_none() {
         if let Some(t)=beg_time(e.id,e.partial){layer_beg(&mut frame,t);}
     }
     let hurt_time=(age-hurt)/20.;
@@ -445,7 +493,7 @@ pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContex
     let motion=motion(e.id,e.partial);
     let gear=GEAR.lock().unwrap_or_else(|e|e.into_inner()).as_ref()
         .and_then(|g|g.get(&e.id)).cloned().unwrap_or_else(||std::array::from_fn(|_|None));
-    let pose=compute(e,wait,clock,motion);
+    let pose=compute(e,wait,clock,motion,&gear);
     let body=e.living.map_or(e.yaw,|s|s.body_rot);
     draw.translate([0.,0.001,0.]);
     draw.rotate_about([0.,1.,0.],-body,[0.;3]);
@@ -454,7 +502,7 @@ pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContex
 // NCLR stock standard library link.
 
 // Position sampling supplies locomotion when a custom entity has no vanilla limb animation.
-struct Motion {pos:[f64;3],phase:f32,previous_phase:f32,speed:f32,previous_speed:f32,ground:f32,previous_ground:f32}
+struct Motion {pos:[f64;3],phase:f32,previous_phase:f32,speed:f32,previous_speed:f32,ground:f32,previous_ground:f32,vertical:f32,previous_vertical:f32}
 static MOTION:Mutex<Option<std::collections::HashMap<u32,Motion>>>=Mutex::new(None);
 static GEAR:Mutex<Option<std::collections::HashMap<u32,[Option<ItemStack>;6]>>>=Mutex::new(None);
 pub(super) fn motion(id:u32,partial:f32)->Option<(f32,f32)> {
@@ -472,8 +520,31 @@ fn ground_speed(id:u32,partial:f32)->f32{
     let a=if partial.is_finite(){partial.clamp(0.,1.)}else{0.};
     v.previous_ground+(v.ground-v.previous_ground)*a
 }
+fn vertical_delta(d:f64)->f32{if d.is_finite()&&d.abs()<=2.{(d*20.) as f32}else{0.}}
+fn vertical_speed(id:u32,partial:f32)->f32{
+ let m=MOTION.lock().unwrap_or_else(|e|e.into_inner());
+ let Some(v)=m.as_ref().and_then(|m|m.get(&id))else{return 0.};
+ let a=if partial.is_finite(){partial.clamp(0.,1.)}else{0.};
+ v.previous_vertical+(v.vertical-v.previous_vertical)*a
+}
 pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>) {
     let tick=CLIENT_TICK.fetch_add(1,Ordering::Relaxed).wrapping_add(1);
+    {
+      let mut visual=JUMPS.lock().unwrap_or_else(|e|e.into_inner());
+      let visual=visual.get_or_insert_with(std::collections::HashMap::new);
+      visual.retain(|id,_|seen.contains(id));
+      for &id in seen{
+        let current=(||{
+          let e=host.entity(id)?;
+          let uuid=e.known_uuid(host)?;
+          let v=AIRBORNE.get_existing(host,Holder::Entity(id)).ok().flatten()?;
+          beg_visual_matches(&v,uuid).then_some(uuid)
+        })();
+        if let Some(uuid)=current{
+          if visual.get(&id).is_none_or(|(old,_)|*old!=uuid){visual.insert(id,(uuid,tick));}
+        }else{visual.remove(&id);}
+      }
+    }
     {
     let mut attacks=ATTACKS.lock().unwrap_or_else(|e|e.into_inner());
     let attacks=attacks.get_or_insert_with(std::collections::HashMap::new);
@@ -544,10 +615,12 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     for &id in seen {
         let Some(e)=host.entity(id)else{continue};
         if let Some(pos)=e.position(host) {
-            let v=m.entry(id).or_insert(Motion{pos,phase:0.,previous_phase:0.,speed:0.,previous_speed:0.,ground:0.,previous_ground:0.});
+            let v=m.entry(id).or_insert(Motion{pos,phase:0.,previous_phase:0.,speed:0.,previous_speed:0.,ground:0.,previous_ground:0.,vertical:0.,previous_vertical:0.});
             let distance=((pos[0]-v.pos[0]).powi(2)+(pos[2]-v.pos[2]).powi(2)).sqrt() as f32;
             v.previous_speed=v.speed;v.previous_phase=v.phase;
             v.previous_ground=v.ground;v.ground=measured_ground_speed(distance);
+            let dy=pos[1]-v.pos[1];v.previous_vertical=v.vertical;v.vertical=vertical_delta(dy);
+            if !dy.is_finite()||dy.abs()>2.{v.previous_vertical=0.;}
             if !distance.is_finite()||distance>2.{v.previous_ground=0.;}
             let target=if distance>2.{0.}else{(distance*4.).clamp(0.,1.)};
             v.speed+=(target-v.speed)*0.45;
@@ -796,5 +869,40 @@ mod ride_animation_tests{
   assert_eq!(b[bone("Root")].rot,[-90.,0.,0.]);
   assert_eq!(b[bone("Root")].pos,[0.,0.75,0.625]);
   assert_eq!(ride_frame(Ride::Boat,12.)[bone("Root")].rot,b[bone("Root")].rot);
+ }
+}
+
+#[cfg(test)]
+mod original_jump_tests{
+ use super::*;
+ fn bone(n:&str)->usize{BONES.iter().position(|b|b.name==n).unwrap()}
+ #[test]fn ground_state_requires_live_uuid_and_authoritative_false(){
+  assert_eq!(airborne_value(Some(22),Some(false),true),"22");
+  for (u,g,a) in [(Some(22),Some(true),true),(Some(22),None,true),(Some(0),Some(false),true),(None,Some(false),true),(Some(22),Some(false),false)]{assert_eq!(airborne_value(u,g,a),"");}
+  assert!(beg_visual_matches("22",22));assert!(!beg_visual_matches("22",23));
+ }
+ #[test]fn jump_visual_priority(){
+  for p in [Pose::Dying,Pose::Sleeping,Pose::Swimming,Pose::Sitting]{assert_eq!(jump_allowed(p,false,Some(0.2)),None);}
+  assert_eq!(jump_allowed(Pose::Standing,true,Some(0.2)),None);
+  assert_eq!(jump_allowed(Pose::Standing,false,None),None);
+  assert_eq!(jump_allowed(Pose::Standing,false,Some(0.2)),Some(0.2));
+ }
+ #[test]fn original_jump_tracks_and_molang(){
+  let frame=jump_frame(0.,0.,0.,false,true);
+  assert_eq!(frame[bone("LeftLeg")].rot[0],-39.);
+  assert_eq!(frame[bone("LeftLowerLeg")].rot[0],92.5);
+  assert_eq!(frame[bone("LeftArm")].rot,[30.,0.,20.]);
+  assert_eq!(frame[bone("RightArm")].rot,[0.,0.,-20.]);
+  assert_eq!(frame[bone("LeftForeArm")].rot[0],-50.);
+  assert_eq!(frame[bone("RightForeArm")].rot[0],-80.);
+  let up=jump_frame(0.375,20.,7.,true,false);
+  let down=jump_frame(0.375,20.,-7.,true,false);
+  assert_eq!(up[bone("LeftLeg")].rot[0],-36.6);
+  assert_eq!(up[bone("AllBody")].rot[0],30.);
+  assert_eq!(up[bone("DownBody")].rot[0],-40.);
+  assert_eq!(up[bone("clothe")].rot[0],-37.5);
+  assert!(up[bone("LeftArm")].rot[2]<down[bone("LeftArm")].rot[2]);
+  assert_eq!(jump_frame(0.75,0.,0.,false,true)[bone("LeftLeg")].rot,frame[bone("LeftLeg")].rot);
+  assert_eq!(vertical_delta(0.2),4.);assert_eq!(vertical_delta(f64::NAN),0.);assert_eq!(vertical_delta(10.),0.);
  }
 }
