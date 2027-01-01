@@ -951,5 +951,15 @@
     "sounds": [
       "touhou_little_maid:maid/ai/tamed9"
     ]
+  },
+  "item.camera_use": {
+    "category": "voice",
+    "subtitle": "subtitle.touhou_little_maid.item.camera_use",
+    "sounds": [
+      {
+        "name": "touhou_little_maid:item/camera_use",
+        "stream": true
+      }
+    ]
   }
 }

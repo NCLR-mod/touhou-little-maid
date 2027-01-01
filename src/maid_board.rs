@@ -36,6 +36,15 @@ static BOARD:AttachmentType<BoardState>=AttachmentType{
  codec:Some(AttachmentCodec{encode:board_encode,decode:board_decode}),
  copy_on_death:false,sync:false
 };
+pub(crate) fn portable_save(h:&mut dyn ServerHost,id:u32)->Option<Option<Compound>>{
+ BOARD.get_existing(h,Holder::Entity(id)).ok()?.map(|v|board_encode(&v)).transpose().ok()
+}
+pub(crate) fn portable_load(h:&mut dyn ServerHost,id:u32,d:&Compound)->Result<(),()>{
+ let Some(Tag::String(cells))=d.get(&"cells".into())else{return Err(())};
+ if !valid(&cells.to_string_lossy()){return Err(())}
+ let v=board_decode(d).map_err(|_|())?;
+ BOARD.set(h,Holder::Entity(id),v).map_err(|_|())
+}
 fn load(host:&mut dyn ServerHost,id:u32)->Option<BoardState>{
  // A read failure must not silently reset a previously saved chess record.
  Some(BOARD.get_existing(host,Holder::Entity(id)).ok()?.unwrap_or_default())
@@ -425,4 +434,20 @@ fn compare_previous_whole_search_to_slice(){
   }
  }
  println!("whole worst {:?}, split worst {:?}; total whole {:?}, split {:?}, {} slices",worst_whole,worst_slice,whole_total,split_total,total_steps);
+}
+
+#[test]fn portable_board_real_attachment_roundtrip_preserves_rank_and_pending_move(){
+ // FakeHost's attachment store is one host backing, so use a fresh host
+ // for the destination rather than modeling two live entities in one fake.
+ let mut h=mod_api::testing::FakeHost::new();h.level.entity(811,"minecraft:villager").living=true;
+ let mut dest=mod_api::testing::FakeHost::new();dest.level.entity(812,"minecraft:villager").living=true;
+ let mut s=BoardState::default();s.owner_wins=25;assert_eq!(apply_cell(&mut s,112),Some(false));
+ BOARD.set(&mut h as &mut dyn ServerHost,Holder::Entity(811),s.clone()).unwrap();
+ let saved=portable_save(&mut h,811).unwrap().unwrap();
+ assert_eq!(portable_save(&mut dest,812),Some(None));
+ portable_load(&mut dest,812,&saved).unwrap();
+ assert_eq!(BOARD.get_existing(&mut dest as &mut dyn ServerHost,Holder::Entity(812)).unwrap(),Some(s.clone()));
+ let mut bad=saved;bad.insert("cells".into(),Tag::String("bad".into()));
+ assert!(portable_load(&mut dest,812,&bad).is_err());
+ assert_eq!(BOARD.get_existing(&mut dest as &mut dyn ServerHost,Holder::Entity(812)).unwrap(),Some(s));
 }

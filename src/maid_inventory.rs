@@ -898,7 +898,7 @@ pub fn favor_sweep_of(host:&mut dyn ServerHost,e:EntityRef)->f64 {
 }
 
 /// 好感度来源的独立冷却，对应原版 FavorabilityManager 的 counter。
-static FAVOR_CD:AttachmentType<Compound>=AttachmentType{
+pub(crate) static FAVOR_CD:AttachmentType<Compound>=AttachmentType{
  namespace:"touhou_little_maid",name:"favor_cooldown",default:Compound::new,
  codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),
  copy_on_death:false,sync:false

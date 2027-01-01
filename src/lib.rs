@@ -581,7 +581,8 @@ impl Hooks for MaidPort {
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
         let _ = self.heal_particle.set(registrar.particle_key("minecraft:entity_effect"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
-        for name in ["servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {
+        maid_items::register(registrar);
+        for name in ["camera","servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {
             let key=registrar.item_key(&format!("touhou_little_maid:{name}"));
             registrar.item_part(key,maid_items::ItemActions{maids:self.maids.clone()});
         }

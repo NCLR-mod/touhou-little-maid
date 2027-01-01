@@ -3,6 +3,92 @@ use mod_api::*;
 use super::{maid_inventory as inv, MAID, OWNER, WAIT, owner_id, ui};
 const NS:&str="touhou_little_maid:";
 const KEY:&str="tlm_data";
+const CAMERA:&str="touhou_little_maid:camera";
+const PHOTO:&str="touhou_little_maid:photo";
+const CAMERA_RANGE:f64=8.;
+static POOF:std::sync::OnceLock<ParticleKey>=std::sync::OnceLock::new();
+pub fn register(registrar:&mut dyn Registrar){let _=POOF.set(registrar.particle_key("minecraft:poof"));}
+fn poof(h:&mut dyn ServerHost,level:LevelRef,at:[f64;3]){
+ if let Some(key)=POOF.get(){level.send_particles(h,&ParticleOptions::simple(*key),None,[at[0],at[1]+0.65,at[2]],[0.25,0.35,0.25],0.04,20);}
+}
+/// Original MaidRayTraceHelper: eyes toward the maid's feet + 2/3 eye height,
+/// dot threshold 1 - .075/distance, plus actual native line of sight.
+fn looked_at(eye:[f64;3],view:[f64;3],at:[f64;3])->bool{
+ let v:[f64;3]=std::array::from_fn(|i|at[i]-eye[i]);
+ if !eye.iter().chain(view.iter()).chain(at.iter()).all(|x|x.is_finite()){return false}
+ let d=v.iter().map(|x|x*x).sum::<f64>().sqrt();let n=view.iter().map(|x|x*x).sum::<f64>().sqrt();
+ if !d.is_finite()||!n.is_finite()||d<=f64::EPSILON||n<=f64::EPSILON{return false}
+ let dot=(0..3).map(|i|v[i]*view[i]).sum::<f64>()/(d*n);
+ dot>1.-0.075/d
+}
+fn camera_target(h:&mut dyn ServerHost,p:PlayerRef)->Option<EntityRef>{
+ let player=p.entity();let level=p.level(h)?;let eye=player.eye_position(h)?;let view=player.view_vector(h)?;
+ let bounds=player.bounding_box(h)?;
+ let lo=bounds[0].map(|n|n-CAMERA_RANGE);let hi=bounds[1].map(|n|n+CAMERA_RANGE);
+ let living=h.living(player)?;
+ for e in level.entities_in(h,lo,hi)?{
+   if e==player||e.level(h)!=Some(level)||e.kind(h).is_none_or(|k|k.id(h)!=MAID)||owner_id(h,e.id())!=Some(p.uuid()){continue}
+   let Some(l)=h.living(e)else{continue};if l.alive(h)!=Some(true){continue}
+   let (Some(a),Some(bb),Some(height))=(e.position(h),e.bounding_box(h),e.eye_height(h)) else{continue};
+   if looked_at(eye,view,[a[0],bb[0][1]+height*2./3.,a[2]])&&living.has_line_of_sight(h,e)==Some(true){return Some(e)}
+ }
+ None
+}
+/// Only accept the current server-held camera and an original visible owned maid.
+fn camera_use(h:&mut dyn ServerHost,p:PlayerRef,hand:Hand)->bool{
+ if hand!=Hand::Main||p.is_fake(h)!=Some(false)||p.is_spectator(h)!=Some(false){return false}
+ let place=ItemPlace::PlayerHand{player:p.uuid(),hand};
+ let Some(stack)=place.stack(h)else{return false};
+ if stack.item().id(h)!=CAMERA||stack.count()!=1{return false}
+ let cooldown=h.item_cooldown_group(&stack);
+ if p.has_item_cooldown(h,&cooldown)!=Some(false){return true}
+ let Some(e)=camera_target(h,p)else{return false};
+ let Some(level)=e.level(h)else{return false};
+ let Some(at)=e.position(h)else{return false};
+ // Sleeping maids cannot be photographed; no item or entity mutation.
+ if h.living(e).and_then(|l|l.is_sleeping(h))!=Some(false){msg(h,p,"portable_failed");return true}
+ super::maid_animals::cancel_breath(h,e.id());super::maid_animals::cancel_heal_meal(h,e.id());super::ranged_ai::cancel(h,e);
+ let Some(mut d)=capture_data(h,e,p.uuid())else{msg(h,p,"portable_failed");return true};
+ // Original disables home mode on the photo's saved maid. A soul slab does not.
+ d.remove(&"home".into());
+ let Some(saved)=new_stack(h,"photo").and_then(|base|tagged(h,base,d))else{return true};
+ let tracked=e.uuid(h);
+ let mut next=stack.clone();let damage=next.damage().saturating_add(1);next.set_damage(damage);
+ // Keep the existing lossless inventory transaction (rather than a deferred
+ // world drop, whose join could be vetoed only after the maid was discarded).
+ let success=h.transaction(|h,tx|{
+   if p.has_infinite_materials(h)!=Some(true){replace(h,tx,&place,&stack,if damage>=50{None}else{Some(&next)})?;}
+   super::give::give(h,tx,p.uuid(),&saved)?;
+   if !e.remove(h,RemovalReason::Discarded){return Err(())}
+   Ok::<(),()>(())
+ }).is_ok();
+ msg(h,p,if success{"portable_captured"}else{"portable_failed"});
+ if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked);poof(h,level,at);
+  let _=p.entity().play_sound(h,"touhou_little_maid:item.camera_use",1.,1.);
+  let _=p.set_item_cooldown(h,&cooldown,20);
+ }
+ true
+}
+/// The original photo spawns at the actual top-face click. Accept thin tops
+/// and empty collision shapes, but do not allow an out-of-cell/NaN click.
+fn portable_position(pos:[i32;3],face:[i32;3],hit:[f64;3],photo:bool)->Option<[f64;3]>{
+ if face!=[0,1,0]{return None}
+ if !photo{return Some([f64::from(pos[0])+0.5,f64::from(pos[1])+1.,f64::from(pos[2])+0.5])}
+ if (0..3).any(|i|!hit[i].is_finite()||hit[i]<f64::from(pos[i])-0.0001||hit[i]>f64::from(pos[i])+1.0001){return None}
+ Some(hit)
+}
+fn portable_clear(h:&dyn ServerHost,level:LevelRef,pos:[i32;3],at:[f64;3])->bool{
+ for dy in 1..=2{
+  let Some(y)=pos[1].checked_add(dy)else{return false};let [x,z]=[f64::from(pos[0]),f64::from(pos[2])];let yf=f64::from(y);
+  if level.block(h,[pos[0],y,pos[2]]).is_none()||level.has_collisions(h,[x+0.0001,yf+0.0001,z+0.0001,x+0.9999,yf+0.9999,z+0.9999])!=Some(false){return false}
+ }
+ let Some(d)=h.entity_type_dimensions(MAID)else{return false};
+ let w=f64::from(d.width)/2.;let ht=f64::from(d.height);
+ let bb=[at[0]-w,at[1]+0.0001,at[2]-w,at[0]+w,at[1]+ht,at[2]+w];
+ let Some(border)=level.world_border(h)else{return false};
+ w>0.&&ht>0.&&bb.iter().all(|n|n.is_finite())&&bb[0]>=border[0]&&bb[2]>=border[1]&&bb[3]<=border[2]&&bb[5]<=border[3]&&level.has_collisions(h,bb)==Some(false)
+}
+
 static IDENTITY:AttachmentType<String>=AttachmentType{
  namespace:"touhou_little_maid", name:"portable_identity",default:String::new,
  codec:Some(AttachmentCodec{encode:|s|Ok([("id".into(),Tag::String(s.as_str().into()))].into()),decode:|d|str_tag(d,"id").ok_or(AttachmentError::Decode)}), copy_on_death:false,sync:false};
@@ -62,6 +148,12 @@ fn capture_data(h:&mut dyn ServerHost,e:EntityRef,owner:u128)->Option<Compound>{
  d.insert("bag".into(),Tag::Compound(bag));
  if let Some(home)=inv::HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten(){d.insert("home".into(),Tag::Compound(home));}
  d.insert("pickup".into(),Tag::Int(inv::pickup(h,e.id()) as i32));
+ let holder=Holder::Entity(e.id());
+ if let Some(v)=inv::RIDEABLE.get_existing(h,holder).ok()?{d.insert("rideable".into(),Tag::Int(i32::from(v)));}
+ if let Some(v)=super::maid_tank::WATER.get_existing(h,holder).ok()?{d.insert("tank_water".into(),Tag::Int(v.clamp(0,super::maid_tank::CAP)));}
+ if let Some(v)=inv::FAVOR_CD.get_existing(h,holder).ok()?{d.insert("favor_cd".into(),Tag::Compound(v));}
+ if let Some(v)=super::maid_board::portable_save(h,e.id())?{d.insert("board".into(),Tag::Compound(v));}
+
  d.insert("model".into(),Tag::Int(super::skins::chosen(h,e.id())));
  d.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(h,e.id())));
  if let Some(n)=e.name(h){d.insert("name".into(),Tag::String(n.as_str().into()));}
@@ -94,6 +186,11 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   if let Some(s)=compound(d,"schedule"){SCHEDULE.set(h,holder,s).map_err(|_|())?;}
   if let Some(s)=compound(d,"home"){inv::HOME.set(h,holder,s).map_err(|_|())?;}
   inv::PICKUP.set(h,holder,int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
+  if let Some(v)=d.get(&"rideable".into()){match v{Tag::Int(0|1)=>inv::RIDEABLE.set(h,holder,matches!(v,Tag::Int(1))).map_err(|_|())?,_=>return Err(())}}
+  if let Some(v)=d.get(&"tank_water".into()){match v{Tag::Int(n) if (0..=super::maid_tank::CAP).contains(n)=>super::maid_tank::WATER.set(h,holder,*n).map_err(|_|())?,_=>return Err(())}}
+  if let Some(v)=d.get(&"favor_cd".into()){match v{Tag::Compound(c)=>inv::FAVOR_CD.set(h,holder,c.clone()).map_err(|_|())?,_=>return Err(())}}
+  if let Some(v)=d.get(&"board".into()){match v{Tag::Compound(c)=>super::maid_board::portable_load(h,e.id(),c)?,_=>return Err(())}}
+
   super::skins::MODEL.set(h,holder,int_tag(d,"model").unwrap_or(0).clamp(0,super::skins::MAX_MODEL)).map_err(|_|())?;
   super::maid_schedule::SHIFT.set(h,holder,int_tag(d,"shift").unwrap_or_else(||if compound(d,"schedule").is_some_and(|s|!s.is_empty()){0}else{2}).clamp(0,2)).map_err(|_|())?;
   if int_tag(d,"invulnerable")==Some(1) && !e.set_invulnerable(h,true){return Err(())}
@@ -122,24 +219,19 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
     if e.level(h).and_then(|l|current_dim(h,l))!=str_tag(&data,"dimension"){msg(h,p,"schedule_dimension");return true}
     if SCHEDULE.set(h,holder,data).is_ok(){msg(h,p,"schedule_applied");}true
   }
-  "smart_slab_empty"|"camera"=>{
-    if n=="smart_slab_empty" && !sub(h,&stack).is_empty(){msg(h,p,"portable_filled");return true}
+  "camera"=>{let _=camera_use(h,p,hand);true}
+  "smart_slab_empty"=>{
+    if !sub(h,&stack).is_empty(){msg(h,p,"portable_filled");return true}
     let Some(d)=capture_data(h,e,p.uuid())else{msg(h,p,"portable_failed");return true};
-    let Some(base)=new_stack(h,if n=="camera"{"photo"}else{"smart_slab_empty"})else{return true};
-    let Some(saved)=tagged(h,base,d)else{return true};
+    let Some(saved)=new_stack(h,"smart_slab_empty").and_then(|base|tagged(h,base,d))else{return true};
     let tracked_uuid=e.uuid(h);
     let success=h.transaction(|h,tx|{
-      if n=="camera"{
-       let mut next=stack.clone();let damage=next.damage().saturating_add(1);
-       next.set_damage(damage);
-       if p.has_infinite_materials(h)!=Some(true){replace(h,tx,&place,&stack,if damage>=50{None}else{Some(&next)})?;}
-       super::give::give(h,tx,p.uuid(),&saved)?;
-      }else{replace(h,tx,&place,&stack,Some(&saved))?;}
+      replace(h,tx,&place,&stack,Some(&saved))?;
       if !e.remove(h,RemovalReason::Discarded){return Err(())}
       Ok::<(),()>(())
     }).is_ok();
     msg(h,p,if success{"portable_captured"}else{"portable_failed"});
-    if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked_uuid);p.entity().play_sound(h,"minecraft:entity.player.splash",0.7,1.);let _=p.set_item_cooldown(h,&id,20);}
+    if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked_uuid);}
     true
   }
   _=>false
@@ -154,6 +246,9 @@ pub fn inspect_id(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool
 }
 pub fn tooltip(h:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
  let d=sub(h,stack);
+ let id=stack.item().id(h);
+ if id==CAMERA{lines.push((Text::translate("tooltips.touhou_little_maid.camera.desc",vec![]),0xff00aa00));}
+ if id==PHOTO&&d.is_empty(){lines.push((Text::translate("tooltips.touhou_little_maid.photo.no_data.desc",vec![]),0xffaa0000));}
  if let Some(kind)=RecallKind::from_id(&stack.item().id(h)){
   if kind==RecallKind::Bell&&str_tag(&d,"maid").is_none(){lines.push((ui("bell_unbound"),0xffaaaaaa));}
   else{lines.push((ui("recall_release_tip"),0xffaaaaaa));lines.push((ui("recall_loaded_tip"),0xffaaaaaa));}
@@ -247,7 +342,7 @@ pub fn recall(port:&ItemActions,h:&mut dyn ServerHost,p:PlayerRef,stack:&ItemSta
  assert!(recall_candidates([f64::NAN,64.,0.],0).is_none());assert!(recall_candidates([i32::MAX as f64,64.,0.],0).is_none());
 }
 impl ItemActions {
- pub fn item_on_block(&self,h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack,pos:[i32;3],face:[i32;3])->Option<InteractionResult>{
+ pub fn item_on_block(&self,h:&mut dyn ServerHost,p:PlayerRef,hand:Hand,stack:&ItemStack,pos:[i32;3],face:[i32;3],hit:[f64;3])->Option<InteractionResult>{
   let id=stack.item().id(h);let n=id.strip_prefix(NS)?;
   let level=p.level(h)?;let dim=current_dim(h,level)?;
   if n=="chair"{return super::chair::place(h,p,hand,stack,pos,face);}
@@ -291,12 +386,13 @@ impl ItemActions {
    return Some(InteractionResult::SuccessServer)
   }
   if !matches!(n,"smart_slab_init"|"smart_slab_empty"|"photo"){return None}
-  let d=sub(h,stack);let stored=n!="smart_slab_init";
-  if stored && d.is_empty(){return Some(InteractionResult::Consume)}
+  let mut d=sub(h,stack);let stored=n!="smart_slab_init";
+  if stored && d.is_empty(){if n=="photo"{let _=p.action_bar(h,Text::translate("message.touhou_little_maid.photo.have_no_nbt_data",vec![]));}return Some(InteractionResult::Consume)}
+  if n=="photo"{d.remove(&"home".into());}
   if (stored||!d.is_empty()) && str_tag(&d,"owner").as_deref()!=Some(&format!("{:032x}",p.uuid())){msg(h,p,"not_owner");return Some(InteractionResult::Consume)}
-  if face!=[0,1,0] || !(1..=2).all(|dy|level.block(h,[pos[0],pos[1]+dy,pos[2]]).is_some_and(|b|b.id(h)=="minecraft:air")){
+  let Some(at)=portable_position(pos,face,hit,n=="photo").filter(|at|portable_clear(h,level,pos,*at))else{
    msg(h,p,"portable_space");return Some(InteractionResult::Consume)
-  }
+  };
   if stored{
    let key=str_tag(&d,"identity");
    let all:Vec<_>=self.maids.lock().unwrap_or_else(|e|e.into_inner()).values().map(|(e,_)|*e).collect();
@@ -304,14 +400,23 @@ impl ItemActions {
   }
   let next=if n=="photo"{None}else{Some(new_stack(h,"smart_slab_empty")?)};
   let place=ItemPlace::PlayerHand{player:p.uuid(),hand};
+  // Spawn outside the item transaction: the native engine defers join vetoes
+  // until a root commit otherwise, which could consume a photo with no maid.
+  let Some(e)=level.spawn_mob(h,MAID,at,SpawnReason::SpawnItemUse)else{msg(h,p,"portable_failed");return Some(InteractionResult::Consume)};
   let success=h.transaction(|h,tx|{
    replace(h,tx,&place,stack,next.as_ref())?;
-   let e=level.spawn_mob(h,MAID,[pos[0] as f64+0.5,pos[1] as f64+1.,pos[2] as f64+0.5],SpawnReason::SpawnItemUse).ok_or(())?;
    restore(h,e,p,stored.then_some(&d))?;
-   Ok::<EntityRef,()>(e)
-  });
-  if let Ok(e)=success{super::fox_scroll::observe(h,e,super::fox_scroll::Kind::Maid,None);}
-  msg(h,p,if success.is_ok(){"portable_released"}else{"portable_failed"});
+   Ok::<(),()>(())
+  }).is_ok();
+  if success{
+   // The immediate native join saw an untamed maid; remove exactly the
+   // unowned stroll goal just as the normal tame path does.
+   if let Some(m)=h.mob(e){let _=m.remove_goal(h,"stroll");m.stop(h);}
+   super::fox_scroll::observe(h,e,super::fox_scroll::Kind::Maid,None);
+   if n=="photo"{poof(h,level,at);}
+  }
+  else{let _=e.discard(h);}
+  msg(h,p,if success{"portable_released"}else{"portable_failed"});
   Some(InteractionResult::SuccessServer)
  }
 }
@@ -341,6 +446,9 @@ impl ItemPart for ItemActions{
   if recall(self,h,p,event.stack){event.used=true;}
  }
  fn use_item(&self,side:HostSide<'_>,event:&mut UseItemEvent<'_>)->Option<InteractionResult>{
+  let item=match &side{HostSide::Server(h)=>event.stack.item().id(*h),HostSide::Client(h)=>event.stack.item().id(*h)};
+  if item==CAMERA&&event.hand!=Hand::Main{return None}
+
   // Valid recall items pass through to the native timed-use path on both
   // sides. The old immediate-use handler bypassed the original release.
   let kind=match &side{
@@ -358,6 +466,7 @@ impl ItemPart for ItemActions{
   }
   let HostSide::Server(h)=side else{return Some(InteractionResult::Consume)};
   let p=h.player(event.player)?;if p.is_spectator(h)!=Some(false){return None}
+  if event.stack.item().id(h)==CAMERA{return camera_use(h,p,event.hand).then_some(InteractionResult::SuccessServer)}
   if event.stack.item().id(h)=="touhou_little_maid:power_point"{super::altar::use_power(h,p,event.hand,event.stack);return Some(InteractionResult::SuccessServer)}
   if event.stack.item().id(h)=="touhou_little_maid:wireless_io"{
    if event.hand!=Hand::Main{return None}
@@ -379,6 +488,28 @@ impl ItemPart for ItemActions{
  fn use_on(&self,side:HostSide<'_>,event:&mut UseOnEvent<'_>)->Option<InteractionResult>{
   let HostSide::Server(h)=side else{return Some(InteractionResult::Consume)};
   let p=h.player(event.player)?;if p.is_spectator(h)!=Some(false){return None}
-  self.item_on_block(h,p,event.hand,event.stack,event.pos,event.face)
+  self.item_on_block(h,p,event.hand,event.stack,event.pos,event.face,event.hit.point)
+ }
+}
+
+#[cfg(test)]
+mod camera_tests{
+ use super::*;
+ #[test] fn original_gaze_cone_distance_and_bad_numbers(){
+  let eye=[0.,1.6,0.];let look=[0.,0.,1.];
+  assert!(looked_at(eye,look,[0.,1.6,8.]));
+  assert!(looked_at(eye,look,[0.3,1.6,3.]));
+  assert!(!looked_at(eye,look,[1.5,1.6,8.]));
+  assert!(!looked_at(eye,look,[0.,1.6,-2.]));
+  assert!(!looked_at(eye,[0.;3],eye));
+  assert!(!looked_at(eye,look,[f64::NAN,0.,1.]));
+ }
+ #[test] fn original_photo_click_and_slab_center_are_distinct(){
+  let p=[-4,60,8];let hit=[-3.7,60.5,8.9];
+  assert_eq!(portable_position(p,[0,1,0],hit,true),Some(hit));
+  assert_eq!(portable_position(p,[0,1,0],hit,false),Some([-3.5,61.,8.5]));
+  assert!(portable_position(p,[0,-1,0],hit,true).is_none());
+  assert!(portable_position(p,[0,1,0],[-2.,60.5,8.9],true).is_none());
+  assert!(portable_position(p,[0,1,0],[hit[0],f64::INFINITY,hit[2]],true).is_none());
  }
 }
