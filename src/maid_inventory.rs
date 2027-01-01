@@ -76,6 +76,14 @@ pub static STAND:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_ma
 pub static HOME:AttachmentType<Compound>=AttachmentType{namespace:"touhou_little_maid",name:"home",default:Compound::new,codec:Some(AttachmentCodec{encode:|d|Ok(d.clone()),decode:|d|Ok(d.clone())}),copy_on_death:false,sync:false};
 pub static PICKUP:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"pickup",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("pickup".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"pickup".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
 pub fn pickup(h:&mut dyn ServerHost,id:u32)->bool{PICKUP.get_existing(h,Holder::Entity(id)).ok().flatten().unwrap_or(true)}
+use super::maid_experience_plan::{self as xp,PickType,OrbChange};
+pub static PICKUP_TYPE:AttachmentType<i32>=AttachmentType{namespace:"touhou_little_maid",name:"pickup_type",default:||2,codec:Some(AttachmentCodec{encode:|v|xp::PickType::decode(*v).map(|_|[("mode".into(),Tag::Int(*v))].into()).ok_or(AttachmentError::Encode),decode:|d|match d.get(&"mode".into()){Some(Tag::Int(v)) if xp::PickType::decode(*v).is_some()=>Ok(*v),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
+pub static MAID_XP:AttachmentType<i32>=AttachmentType{namespace:"touhou_little_maid",name:"maid_experience",default:||0,codec:Some(AttachmentCodec{encode:|v|if (0..=xp::XP_LIMIT).contains(v){Ok([("xp".into(),Tag::Int(*v))].into())}else{Err(AttachmentError::Encode)},decode:|d|match d.get(&"xp".into()){Some(Tag::Int(v)) if (0..=xp::XP_LIMIT).contains(v)=>Ok(*v),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
+pub fn pickup_mode(h:&mut dyn ServerHost,id:u32)->Option<PickType>{PickType::decode(PICKUP_TYPE.get_existing(h,Holder::Entity(id)).ok()?.unwrap_or(2))}
+pub fn pickup_items(h:&mut dyn ServerHost,id:u32)->bool{pickup(h,id)&&pickup_mode(h,id).is_some_and(PickType::items)}
+pub fn pickup_xp(h:&mut dyn ServerHost,id:u32)->bool{pickup(h,id)&&pickup_mode(h,id).is_some_and(PickType::experience)}
+pub fn experience(h:&mut dyn ServerHost,id:u32)->Option<i32>{Some(MAID_XP.get_existing(h,Holder::Entity(id)).ok()?.unwrap_or(0))}
+pub fn cycle_pickup(h:&mut dyn ServerHost,id:u32)->Option<PickType>{let next=pickup_mode(h,id)?.next(false);PICKUP_TYPE.set(h,Holder::Entity(id),next.encode()).ok()?;Some(next)}
 // Source MaidConfigManager: rideable defaults true, persisted per maid.
 pub static RIDEABLE:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"rideable",default:||true,codec:Some(AttachmentCodec{encode:|v|Ok([("rideable".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"rideable".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
 pub fn rideable(h:&mut dyn ServerHost,id:u32)->bool{RIDEABLE.get_existing(h,Holder::Entity(id)).is_ok_and(|v|v.unwrap_or(true))}
@@ -164,7 +172,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   data.insert("armor".into(),Tag::Int(sync_armor(host,e)));
   data.insert("bag_capacity".into(),Tag::Int(bag_capacity as i32));
   data.insert("shift".into(),Tag::Int(super::maid_schedule::chosen(host,id)));
-  data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));data.insert("rideable".into(),Tag::Int(rideable(host,id) as i32));
+  data.insert("home".into(),Tag::Int(home(host,e).is_some() as i32));data.insert("pickup".into(),Tag::Int(pickup(host,id) as i32));data.insert("pickup_type".into(),Tag::Int(pickup_mode(host,id).unwrap_or_default().encode()));data.insert("xp".into(),Tag::Int(experience(host,id).unwrap_or(0)));data.insert("rideable".into(),Tag::Int(rideable(host,id) as i32));
   if work==21 {let (board,wins,pending,latest)=super::maid_board::snapshot(host,id);data.insert("board".into(),Tag::String(board.as_str().into()));data.insert("board_wins".into(),Tag::Int(wins));data.insert("board_pending".into(),Tag::Int(i32::from(pending)));data.insert("board_latest".into(),Tag::Int(latest));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
@@ -818,14 +826,27 @@ pub(crate) fn pickup_plan(host:&dyn Host,data:&StackList<ItemResource>,stack:&It
  let left=insert_local(&mut next,cap,&resource,stack.count(),stack_limit(host,stack),|r|r.matches(stack));
  (left<stack.count()).then_some((next,left))
 }
-pub(crate) fn pickup_candidate(host:&dyn ServerHost,e:EntityRef)->Option<ItemStack>{
- let item=host.item_entity(e)?;
+pub(crate) fn pickup_candidate(host:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
+ let Some(item)=host.item_entity(e)else{return arrow_candidate(host,e)};
  if item.pickup_delay(host).is_none_or(|n|n>0)||item.target(host).is_some(){return None}
  let stack=item.stack(host)?;
  // Vanilla shulker boxes cannot fit inside container items in the source.
  let id=stack.item().id(host);
+ if is_fairy_power(host,&stack){return None}
  if id=="minecraft:shulker_box"||id.starts_with("minecraft:")&&id.ends_with("_shulker_box"){return None}
  Some(stack)
+}
+fn arrow_candidate(h:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
+ let kind=e.kind(h)?.id(h);
+ if !matches!(kind.as_str(),"minecraft:arrow"|"minecraft:spectral_arrow")||e.is_alive(h)==Some(false){return None}
+ let projectile=h.projectile(e)?;
+ if projectile.pickup(h)!=Some(ArrowPickup::Allowed){return None}
+ let data=e.nbt(h)?;
+ let shake=match data.get(&"shake".into()){Some(Tag::Byte(n))=>*n as u8,_=>return None};
+ if !xp::arrow_ready(shake,matches!(data.get(&"inGround".into()),Some(Tag::Byte(1))),e.no_physics(h)==Some(true)){return None}
+ let Tag::Compound(saved)=data.get(&"item".into())? else{return None};
+ let stack=ItemStack::from_nbt(h,saved)?;
+ (stack.count()==1).then_some(stack)
 }
 pub(crate) fn pickup_fits(host:&dyn ServerHost,data:&StackList<ItemResource>,stack:&ItemStack)->bool{
  let cap=local_capacity(host,data);let max=stack_limit(host,stack);
@@ -841,12 +862,26 @@ pub(crate) fn pickup_visible(host:&dyn ServerHost,l:LevelRef,maid:EntityRef,item
 /// Preserve overflow and the exact item stack; never touch a reserved drop.
 pub(crate) fn collect_dropped(host:&mut dyn ServerHost,maid:EntityRef,e:EntityRef,radius:f64,magnet:bool)->bool{
  let (Some(a),Some(b),Some(l))=(maid.position(host),e.position(host),maid.level(host))else{return false};
- if e.level(host)!=Some(l)||!pickup(host,maid.id())||!super::maid_pickup::in_contact(a,b,radius,magnet){return false}
+ if e.level(host)!=Some(l)||!pickup_items(host,maid.id())||!super::maid_pickup::in_contact(a,b,radius,magnet){return false}
  if !magnet&&!pickup_visible(host,l,maid,e){return false}
  let Some(stack)=pickup_candidate(host,e)else{return false};
  let Ok(data)=storage(host,maid.id())else{return false};
  let Some((next,left))=pickup_plan(host,&data,&stack)else{return false};
- let Some(item)=host.item_entity(e)else{return false};
+ let item=host.item_entity(e);
+ if item.is_none(){
+  if left!=0||!matches!(host.transaction_lifecycle(),TransactionLifecycle::None){return false}
+  let (Some(maid_uuid),Some(arrow_uuid))=(maid.uuid(host),e.uuid(host))else{return false};
+  let result=host.transaction(|h,_|{
+   if h.entity(maid.id()).and_then(|v|v.uuid(h))!=Some(maid_uuid)||h.entity(e.id()).and_then(|v|v.uuid(h))!=Some(arrow_uuid)||
+    !arrow_candidate(h,e).is_some_and(|v|v.count()==stack.count()&&ItemResource::of(&stack).matches(&v)){return Err(())}
+   let data=storage(h,maid.id()).map_err(|_|())?;
+   let (next,left)=pickup_plan(h,&data,&stack).ok_or(())?;if left!=0{return Err(())}
+   BAG.set(h,Holder::Entity(maid.id()),next).map_err(|_|())?;
+   if !e.discard(h){return Err(())}Ok::<(),()>(())
+  });
+  if result.is_ok(){maid.play_sound(host,"minecraft:entity.item.pickup",0.2,1.4);return true}return false
+ }
+ let item=item.unwrap();
  if BAG.set(host,Holder::Entity(maid.id()),next).is_err(){return false}
  let removed=if left==0{e.discard(host)}else{with_count(&stack,left).is_some_and(|s|item.set_stack(host,s)==Ok(true))};
  if removed{maid.play_sound(host,"minecraft:entity.item.pickup",0.2,1.4);true}
@@ -859,7 +894,91 @@ pub fn magnet_pickup(host:&mut dyn ServerHost,e:EntityRef) {
  let radius=if magnet{6.}else{1.5};
  let (Some(pos),Some(level))=(e.position(host),e.level(host))else{return};
  let Some(near)=level.entities_in(host,pos.map(|x|x-radius),pos.map(|x|x+radius))else{return};
- for entity in near{if host.item_entity(entity).is_some(){let _=collect_dropped(host,e,entity,radius,magnet);}}
+ let Some(mode)=pickup_mode(host,e.id())else{return;};
+ let allow_items=mode.items();let allow_xp=mode.experience();
+ for entity in near{
+  if host.item_entity(entity).is_some(){
+   if allow_xp&&power_snapshot(host,entity).is_some(){let _=collect_experience(host,e,entity,radius,magnet);}
+   else if allow_items{let _=collect_dropped(host,e,entity,radius,magnet);}
+  }else if allow_items&&entity.kind(host).is_some_and(|k|matches!(k.id(host).as_str(),"minecraft:arrow"|"minecraft:spectral_arrow")){let _=collect_dropped(host,e,entity,radius,magnet);}
+ }
+ if allow_xp {
+  // Query only the maid contact box; not a world-wide XP scan.
+  let mut orbs=host.experience_orbs(level.dimension_id(),pos.map(|x|x-radius),pos.map(|x|x+radius));
+  orbs.sort_by(|a,b|{let d=|p:[f64;3]|(0..3).map(|i|(p[i]-pos[i]).powi(2)).sum::<f64>();d(a.position).total_cmp(&d(b.position))});
+  for orb in orbs.into_iter().take(12){if let Some(ent)=host.entity(orb.id){let _=collect_experience(host,e,ent,radius,magnet);}}
+ }
+}
+/// Exact native orb metadata, not a guessed value from its kind.
+fn orb_snapshot(h:&dyn ServerHost,l:LevelRef,e:EntityRef)->Option<ExperienceOrb>{
+ let pos=e.position(h)?;
+ if e.level(h)!=Some(l)||e.kind(h).is_none_or(|k|k.id(h)!="minecraft:experience_orb")||
+    e.tick_count(h).is_none_or(|n|n<=2)||pos.iter().any(|v|!v.is_finite()){return None}
+ h.experience_orbs(l.dimension_id(),pos.map(|x|x-0.3),pos.map(|x|x+0.3)).into_iter()
+  .find(|x|x.id==e.id()&&x.value>0&&x.count>0)
+}
+fn is_fairy_power(h:&dyn Host,s:&ItemStack)->bool{s.item().id(h)=="touhou_little_maid:power_point"&&super::maid_items::int_tag(&super::maid_items::sub(h,s),"fairy_orb")==Some(1)}
+fn power_snapshot(h:&dyn ServerHost,e:EntityRef)->Option<ItemStack>{let item=h.item_entity(e)?;if item.target(h).is_some()||item.pickup_delay(h).is_none_or(|n|n>0){return None}let s=item.stack(h)?;(is_fairy_power(h,&s)&&s.count()>0&&s.count()<=64).then_some(s)}
+enum ExperienceDrop{Orb(ExperienceOrb),Power(ItemStack)}
+impl ExperienceDrop{
+ fn value_count(&self)->(i32,u32){match self{Self::Orb(o)=>(o.value,o.count),Self::Power(s)=>(xp::fairy_power_xp(s.count()).unwrap_or(0),1)}}
+ fn matches(&self,other:&Self)->bool{match(self,other){(Self::Orb(a),Self::Orb(b))=>a.id==b.id&&a.value==b.value&&a.count==b.count&&a.position==b.position,(Self::Power(a),Self::Power(b))=>a.count()==b.count()&&ItemResource::of(a).matches(b),_=>false}}
+}
+fn experience_snapshot(h:&dyn ServerHost,l:LevelRef,e:EntityRef)->Option<ExperienceDrop>{if e.level(h)!=Some(l){return None}orb_snapshot(h,l,e).map(ExperienceDrop::Orb).or_else(||power_snapshot(h,e).map(ExperienceDrop::Power))}
+pub(crate) fn xp_candidate(h:&mut dyn ServerHost,l:LevelRef,maid:EntityRef,orb:EntityRef)->bool{
+ pickup_xp(h,maid.id())&&experience_snapshot(h,l,orb).is_some()
+}
+fn mending_allowed(h:&dyn Host,stack:&ItemStack)->bool{
+ if stack.damage()==0||!stack.enchantments().iter().any(|(id,n)|id=="minecraft:mending"&&*n>0){return false}
+ let Some(key)=Identifier::parse_namespaced("touhou_little_maid:maid_mending_blocklist_item").and_then(|id|h.tags().key(&id))else{return false};
+ h.tags().is_in_tag(stack.item(),key)==Some(false)
+}
+/// One native orb count, one random eligible worn stack. All fallible
+/// journalled writes happen before the unjournalled count setter, which is
+/// the final operation of a root-only transaction. No nested abort can
+/// roll back earned XP while retaining the orb decrement.
+pub(crate) fn collect_experience(h:&mut dyn ServerHost,maid:EntityRef,orb:EntityRef,radius:f64,magnet:bool)->bool{
+ if !matches!(h.transaction_lifecycle(),TransactionLifecycle::None)||!pickup_xp(h,maid.id())||
+    super::owner_id(h,maid.id()).is_none()||h.living(maid).and_then(|l|l.alive(h))!=Some(true){return false}
+ let (Some(a),Some(b),Some(l))=(maid.position(h),orb.position(h),maid.level(h))else{return false};
+ if !super::maid_pickup::in_contact(a,b,radius,magnet)||(!magnet&&!pickup_visible(h,l,maid,orb)){return false}
+ let Some(before)=experience_snapshot(h,l,orb)else{return false};let Some(orb_uuid)=orb.uuid(h)else{return false};
+ let (value,count)=before.value_count();
+ let Some(maid_uuid)=maid.uuid(h)else{return false};
+ let Some(old_xp)=experience(h,maid.id())else{return false};
+ let Ok(data)=storage(h,maid.id())else{return false};
+ let mut eligible=Vec::new();
+ for slot in EQ{let place=Slot::Place(ItemPlace::Equipment{entity:maid.id(),slot});if let Some(s)=read(h,&data,&place).filter(|s|mending_allowed(h,s)){eligible.push((place,s));}}
+ // Source P-point pickup uses the broader actual maid capability; XP
+ // orbs repair only worn gear and baubles. Never repair the owner's ender chest.
+ if matches!(before,ExperienceDrop::Power(_)){for i in bag_indices(local_capacity(h,&data)){if let Some(s)=peek(&data,i).filter(|s|mending_allowed(h,s)){eligible.push((Slot::Bag(i),s));}}}
+ let limit=bauble_limit(favor(h,maid.id()));
+ for i in BAUBLE_INDEX..BAUBLE_INDEX+limit{if let Some(s)=peek(&data,i).filter(|s|mending_allowed(h,s)){eligible.push((Slot::Bag(i),s));}}
+ let selected=if eligible.is_empty(){None}else{
+  let Some(n)=l.with_random(h,|r|r.next_int_bound(eligible.len()as i32).ok()).flatten()else{return false};
+  eligible.get(n as usize).cloned()
+ };
+ let repair=selected.as_ref().map_or(0,|(_,s)|ItemResource::of(s).durability_to_repair_from_xp(h,value as u32));
+ let damage=selected.as_ref().map_or(0,|(_,s)|s.damage());
+ let Some(plan)=xp::plan(old_xp,value,count,damage,repair)else{return false};
+ let holder=Holder::Entity(maid.id());
+ let result=h.transaction(|h,tx|{
+  if h.entity(maid.id()).and_then(|e|e.uuid(h))!=Some(maid_uuid)||h.entity(orb.id()).and_then(|e|e.uuid(h))!=Some(orb_uuid)||!experience_snapshot(h,l,orb).is_some_and(|o|before.matches(&o))||experience(h,maid.id())!=Some(old_xp){return Err(())}
+  let mut storage_now=storage(h,maid.id()).map_err(|_|())?;
+  if let Some((ref slot,ref stack))=selected{
+   if plan.repair>0{let mut new=stack.clone();new.set_damage(stack.damage()-plan.repair);
+    write(h,tx,&mut storage_now,slot,&Some(stack.clone()),&Some(new))?;
+    if matches!(slot,Slot::Bag(_)){BAG.set(h,holder,storage_now).map_err(|_|())?;}
+   }
+  }
+  if plan.experience!=old_xp{MAID_XP.set(h,holder,plan.experience).map_err(|_|())?;}
+  // Last mutation; no callbacks or fallible work after a successful count setter.
+  // Final-count removal is journalled natively; partial setter itself is not.
+  match plan.orb{OrbChange::Discard=>if !orb.discard(h){return Err(())},
+   OrbChange::Decrement(count)=>if !matches!(before,ExperienceDrop::Orb(_))||!h.set_experience_orb(l.dimension_id(),orb.id(),None,Some(count),None){return Err(())}}
+  Ok::<(),()>(())
+ });
+ if result.is_ok(){maid.play_sound(h,"minecraft:entity.experience_orb.pickup",0.35,1.2);true}else{false}
 }
 
 pub static FAVOR:AttachmentType<i32>=AttachmentType{

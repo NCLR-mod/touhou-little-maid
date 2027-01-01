@@ -21,7 +21,7 @@ fn eligible_distance(at:[f64;3],p:[f64;3],home:Option<[f64;3]>)->bool{
  sq(at,p)<(r+1.)*(r+1.)&&(p[1]-center[1]).abs()<=4.5&&inv::home_allows(home,p)
 }
 fn consecutive(last:i64,now:i64,prev:Phase,phase:Phase)->bool{now>=last&&now-last<=10&&prev==phase}
-fn candidate(h:&dyn ServerHost,l:LevelRef,e:EntityRef,item:EntityRef,at:[f64;3],home:Option<[f64;3]>,data:&StackList<ItemResource>)->Option<[f64;3]>{
+fn candidate(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,item:EntityRef,at:[f64;3],home:Option<[f64;3]>,data:&StackList<ItemResource>)->Option<[f64;3]>{
  if item.level(h)!=Some(l){return None}
  let pos=item.position(h)?;
  let block=pos.map(|v|v.floor()as i32);
@@ -30,6 +30,8 @@ fn candidate(h:&dyn ServerHost,l:LevelRef,e:EntityRef,item:EntityRef,at:[f64;3],
  // entities. Read actual liquid at the drop's position instead; never treat
  // the absent entity-level result as proof that a drop is dry.
  if item.is_in_water(h)==Some(true)||l.fluid_state(h,block).is_none_or(|f|f.fluid.id(h)!="minecraft:empty"){return None}
+ if inv::xp_candidate(h,l,e,item){return inv::pickup_visible(h,l,e,item).then_some(pos)}
+ if !inv::pickup_items(h,e.id()){return None}
  let stack=inv::pickup_candidate(h,item)?;
  (inv::pickup_fits(h,data,&stack)&&inv::pickup_visible(h,l,e,item)).then_some(pos)
 }
@@ -50,7 +52,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
   if g.until>=now&&h.entity(g.item.id())==Some(g.item)&&g.item.uuid(h)==Some(g.item_uuid){
    if let Some(to)=candidate(h,l,e,g.item,at,home,&data){
     if in_contact(at,to,1.5,false){
-     if ours{m.stop(h);}forget(e.id());return inv::collect_dropped(h,e,g.item,1.5,false)
+     if ours{m.stop(h);}forget(e.id());return if inv::xp_candidate(h,l,e,g.item){inv::collect_experience(h,e,g.item,1.5,false)}else{inv::collect_dropped(h,e,g.item,1.5,false)}
     }
     if ours&&m.is_done(h)==Some(false)&&sq(to,g.to)<1.0{remember(e.id(),Goal{last:now,..g});return true}
    }
@@ -61,7 +63,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
  let r=if home.is_some(){16.}else{8.};let p=home.unwrap_or(at);
  let Some(es)=l.entities_in(h,[p[0]-r,p[1]-4.5,p[2]-r],[p[0]+r,p[1]+4.5,p[2]+r])else{return false};
  let mut near:Vec<_>=es.into_iter().filter_map(|i|{
-  if h.item_entity(i).is_none(){return None}
+  if h.item_entity(i).is_none()&&!i.kind(h).is_some_and(|k|matches!(k.id(h).as_str(),"minecraft:experience_orb"|"minecraft:arrow"|"minecraft:spectral_arrow")){return None}
   let to=i.position(h)?;let d=sq(at,to);
   d.is_finite().then_some((i,d))
  }).collect();
@@ -69,7 +71,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,phase:Phase,home:Option
  let mut attempts=0;
  for (item,_) in near.into_iter().take(48){
   let Some(to)=candidate(h,l,e,item,at,home,&data)else{continue};
-  if in_contact(at,to,1.5,false){return inv::collect_dropped(h,e,item,1.5,false)}
+  if in_contact(at,to,1.5,false){return if inv::xp_candidate(h,l,e,item){inv::collect_experience(h,e,item,1.5,false)}else{inv::collect_dropped(h,e,item,1.5,false)}}
   let Some(item_uuid)=item.uuid(h)else{continue};
   attempts+=1;
   if m.move_to(h,to,SPEED){

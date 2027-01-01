@@ -9,6 +9,8 @@ mod snack_cabinet;
 mod maid_snack;
 mod maid_joy;
 mod maid_pickup;
+mod maid_experience_plan;
+mod maid_experience_death;
 mod gift_box;
 mod shrine;
 mod tombstone;
@@ -448,9 +450,9 @@ impl Hooks for MaidPort {
 
     fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();}
     fn player_logged_out(&self,_:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){fox_scroll_ui::forget_player(event.player);maid_beacon_ui::forget_player(event.player);}
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -552,6 +554,7 @@ impl Hooks for MaidPort {
                 if maid_inventory::revive_bauble(host,e,event.source.damage_type,self.totem_particle.get().copied(),self.heart.get().copied()){
                     return Flow::Cancel;
                 }
+                maid_experience_death::capture(host,e,event.source.damage_type);
                 maid_inventory::favor_on_death(host,e);
                 speech::death(host,e);
             }
@@ -559,6 +562,8 @@ impl Hooks for MaidPort {
         Flow::Continue
     }
 
+    fn living_experience_drop(&self,host:&mut dyn ServerHost,event:&mut LivingExperienceDropEvent<'_>)->Flow{maid_experience_death::native_drop(host,event);Flow::Continue}
+    fn living_death_post(&self,host:&mut dyn ServerHost,event:&mut LivingDeathPostEvent<'_>){maid_experience_death::finish(host,event);}
     fn loot_table_load(&self,_:&dyn DataLoadContext,event:&mut LootTableLoadEvent<'_>){original_loot::modify(event);}
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         rockets::register(registrar);
@@ -690,6 +695,7 @@ impl Hooks for MaidPort {
     }
     fn level_tick_post(&self, side:HostSide<'_>, event:&mut LevelTickPostEvent) {
         let HostSide::Server(host)=side else{return;};
+        maid_experience_death::prune(host,event.level);
         fairy_danmaku::maintain(host,event.level,true);
         range::prune(host,event.level);rockets::tick(host,event.level);tridents::tick(host,event.level);extinguishing::tick(host,event.level);
         if ranged_ai::has_active()||fishing::has_active()||melee::has_active()||maid_animals::breath_any()||maid_animals::heal_meal_any(){
@@ -1019,6 +1025,13 @@ impl Hooks for MaidPort {
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&(5..=6).contains(&event.button){
             let n=maid_schedule::cycle(host,session.entity,event.button==6);
             if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(format!("日程：{}",maid_schedule::name(n))));}
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
+          if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==4 {
+            if let Some(mode)=maid_inventory::cycle_pickup(host,id){
+              if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,Text::literal(match mode{maid_experience_plan::PickType::Items=>"拾取：仅物品",maid_experience_plan::PickType::Experience=>"拾取：仅经验",maid_experience_plan::PickType::All=>"拾取：全部"}));}
+            }
+            maid_pickup::forget(id);
             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);let _=host.menu_set_items(event.uuid,event.window,items);return;
           }
           if event.mode==2&&index==maid_inventory::STAND_SLOT&&event.button==3 {

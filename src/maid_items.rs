@@ -148,6 +148,8 @@ fn capture_data(h:&mut dyn ServerHost,e:EntityRef,owner:u128)->Option<Compound>{
  d.insert("bag".into(),Tag::Compound(bag));
  if let Some(home)=inv::HOME.get_existing(h,Holder::Entity(e.id())).ok().flatten(){d.insert("home".into(),Tag::Compound(home));}
  d.insert("pickup".into(),Tag::Int(inv::pickup(h,e.id()) as i32));
+ d.insert("pickup_type".into(),Tag::Int(inv::pickup_mode(h,e.id())?.encode()));
+ d.insert("experience".into(),Tag::Int(inv::experience(h,e.id())?));
  let holder=Holder::Entity(e.id());
  if let Some(v)=inv::RIDEABLE.get_existing(h,holder).ok()?{d.insert("rideable".into(),Tag::Int(i32::from(v)));}
  if let Some(v)=super::maid_tank::WATER.get_existing(h,holder).ok()?{d.insert("tank_water".into(),Tag::Int(v.clamp(0,super::maid_tank::CAP)));}
@@ -186,6 +188,8 @@ fn restore(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,data:Option<&Compound>)
   if let Some(s)=compound(d,"schedule"){SCHEDULE.set(h,holder,s).map_err(|_|())?;}
   if let Some(s)=compound(d,"home"){inv::HOME.set(h,holder,s).map_err(|_|())?;}
   inv::PICKUP.set(h,holder,int_tag(d,"pickup")!=Some(0)).map_err(|_|())?;
+  if let Some(v)=d.get(&"pickup_type".into()){match v{Tag::Int(n) if super::maid_experience_plan::PickType::decode(*n).is_some()=>inv::PICKUP_TYPE.set(h,holder,*n).map_err(|_|())?,_=>return Err(())}}
+  if let Some(v)=d.get(&"experience".into()){match v{Tag::Int(n) if (0..=super::maid_experience_plan::XP_LIMIT).contains(n)=>inv::MAID_XP.set(h,holder,*n).map_err(|_|())?,_=>return Err(())}}
   if let Some(v)=d.get(&"rideable".into()){match v{Tag::Int(0|1)=>inv::RIDEABLE.set(h,holder,matches!(v,Tag::Int(1))).map_err(|_|())?,_=>return Err(())}}
   if let Some(v)=d.get(&"tank_water".into()){match v{Tag::Int(n) if (0..=super::maid_tank::CAP).contains(n)=>super::maid_tank::WATER.set(h,holder,*n).map_err(|_|())?,_=>return Err(())}}
   if let Some(v)=d.get(&"favor_cd".into()){match v{Tag::Compound(c)=>inv::FAVOR_CD.set(h,holder,c.clone()).map_err(|_|())?,_=>return Err(())}}
