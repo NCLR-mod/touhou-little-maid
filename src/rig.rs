@@ -88,6 +88,7 @@ struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="joy_anim_data.rs"] mod joy_data;
 #[path="home_meal_anim_data.rs"] mod home_meal_data;
 #[path="beg_anim_data.rs"] mod beg_data;
+#[path="gomoku_anim_data.rs"] mod gomoku_data;
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -145,7 +146,7 @@ fn evaluate_clip(clip:&Clip,time:f32)->Frame {
 }
 fn joy_frame(kind:Joy,time:f32)->Frame{
     if kind==Joy::Picnic{return evaluate_clip(&home_meal_data::PICNIC,time);}
-    if kind==Joy::Gomoku{let mut frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;return frame;}
+    if kind==Joy::Gomoku{return evaluate_clip(&gomoku_data::GOMOKU,time);}
     let (clip,sines)=match kind{
         Joy::Bookshelf=>(&joy_data::BOOKSHELF,joy_data::BOOKSHELF_SINES),
         Joy::Computer=>(&joy_data::COMPUTER,joy_data::COMPUTER_SINES),
@@ -162,6 +163,14 @@ fn layer_home_use(frame:&mut Frame,mode:i32,time:f32){
     let layer=evaluate_clip(clip,time);
     // Replace only the authored channels; the seated lower body and
     // inactive hand keep their original picnic transforms.
+    for track in clip.tracks{
+        let i=track.bone;
+        match track.channel{0=>frame[i].pos=layer[i].pos,1=>frame[i].rot=layer[i].rot,2=>frame[i].scale=layer[i].scale,_=>{}}
+    }
+}
+fn layer_game_result(frame:&mut Frame,result:u8){
+    let clip=match result{1=>&gomoku_data::GAME_WIN,2=>&gomoku_data::GAME_LOST,_=>return};
+    let layer=evaluate_clip(clip,0.);
     for track in clip.tracks{
         let i=track.bone;
         match track.channel{0=>frame[i].pos=layer[i].pos,1=>frame[i].rot=layer[i].rot,2=>frame[i].scale=layer[i].scale,_=>{}}
@@ -208,7 +217,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let death=l.map_or(0.,|s|s.death_time);
     if death>0. || pose==Pose::Dying {frame=evaluate(DEATH,death/20.);}
     else if pose==Pose::Sitting {
-        if let Some(v)=joy{frame=joy_frame(v.kind,(age-pose_start)/20.);}
+        if let Some(v)=joy{frame=joy_frame(v.kind,(age-pose_start)/20.);if v.kind==Joy::Gomoku{layer_game_result(&mut frame,v.game);}}
         else{frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
     }
     else if pose==Pose::Sleeping {frame=evaluate(SLEEP,(age-pose_start)/20.);}
@@ -562,4 +571,24 @@ mod original_joy_tests {
 #[test]fn begging_visual_requires_current_uuid(){
  assert!(beg_visual_matches("42",42));
  for (s,u) in [("42",43),("0",0),("",42),("abc",42)]{assert!(!beg_visual_matches(s,u));}
+}
+#[cfg(test)]
+#[test]fn original_gomoku_static_poses_preserve_exact_seated_channels(){
+ let idx=|name|BONES.iter().position(|b|b.name==name).unwrap();
+ assert_eq!(gomoku_data::GOMOKU.tracks.len(),57);
+ assert_eq!(gomoku_data::GAME_WIN.tracks.len(),7);
+ assert_eq!(gomoku_data::GAME_LOST.tracks.len(),8);
+ let base=joy_frame(Joy::Gomoku,3.);
+ assert!(base[idx("Root")].pos.into_iter().zip([0.,-14.25/24.,-2./24.]).all(|(a,b)|(a-b).abs()<1e-6));
+ assert_eq!(base[idx("LeftLowerLeg")].rot,[165.,0.,0.]);
+ let mut win=base;layer_game_result(&mut win,1);
+ let mut lose=base;layer_game_result(&mut lose,2);
+ assert!((win[idx("LeftArm")].rot[0]-19.94186).abs()<0.001);
+ assert!((lose[idx("Arm")].rot[0]-137.5).abs()<0.001);
+ assert_eq!(lose[idx("Eyelid")].scale,[1.,0.78,1.]);
+ for name in ["Root","LeftLowerLeg","RightLowerLeg","DownBody"]{
+  let i=idx(name);assert_eq!(win[i].pos,base[i].pos);assert_eq!(lose[i].rot,base[i].rot);
+ }
+ let mut draw=base;layer_game_result(&mut draw,0);
+ assert_eq!(draw[idx("LeftArm")].rot,base[idx("LeftArm")].rot);
 }

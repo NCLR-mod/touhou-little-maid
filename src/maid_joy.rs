@@ -33,12 +33,49 @@ static JOY_KIND:AttachmentType<i32>=AttachmentType{
  })
 };
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) struct JoyVisual{pub(crate) kind:Joy,seat:u32,uuid:Option<u128>}
+pub(crate) struct JoyVisual{pub(crate) kind:Joy,seat:u32,uuid:Option<u128>,pub(crate) game:u8}
+ // The seat is native, ephemeral (set_saved(false)) and cannot preserve a
+ // game-result pose beyond a round/ride. Bind both identities to the result.
+ static GAME_RESULT:AttachmentType<String>=AttachmentType{
+  namespace:"touhou_little_maid",name:"gomoku_seat_result",default:String::new,copy_on_death:false,sync:true,
+  codec:Some(AttachmentCodec{
+   encode:|v|if v.is_empty()||parse_result(v).is_some(){Ok([("result".into(),Tag::String(v.as_str().into()))].into())}else{Err(AttachmentError::Encode)},
+   decode:|d|super::maid_items::str_tag(d,"result").filter(|v|v.is_empty()||parse_result(v).is_some()).ok_or(AttachmentError::Decode)
+  })
+ };
+ fn parse_result(v:&str)->Option<(u128,u128,u8)>{
+  let mut p=v.split(':');let m=p.next()?;let s=p.next()?;let g=p.next()?;
+  if p.next().is_some()||m.len()!=32||s.len()!=32||!matches!(g,"1"|"2"){return None}
+  let (m,s)=(u128::from_str_radix(m,16).ok()?,u128::from_str_radix(s,16).ok()?);
+  (m!=0&&s!=0).then_some((m,s,if g=="1"{1}else{2}))
+ }
+ fn result_for(v:&str,maid:Option<u128>,seat:Option<u128>)->u8{
+  parse_result(v).filter(|(m,s,_)|Some(*m)==maid&&Some(*s)==seat).map_or(0,|(_,_,g)|g)
+ }
+ fn write_result(h:&mut dyn ServerHost,seat:EntityRef,v:String){
+  let holder=Holder::Entity(seat.id());
+  if GAME_RESULT.get_existing(h,holder).ok().flatten().unwrap_or_default()!=v{let _=GAME_RESULT.set(h,holder,v);}
+ }
+ pub(crate) fn game_result(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],maid:EntityRef,result:u8){
+  if result>2||board_passenger(h,l,p)!=Some(maid){return}
+  let Some(seat)=maid.vehicle(h)else{return};
+  let v=if result==0{String::new()}else{
+   let (Some(m),Some(s))=(maid.known_uuid(h),seat.known_uuid(h))else{return};
+   if m==0||s==0{return}format!("{m:032x}:{s:032x}:{result}")
+  };
+  write_result(h,seat,v);
+ }
+ fn clear_game_ride(h:&mut dyn ServerHost,e:EntityRef){
+  if let Some(v)=e.vehicle(h).filter(|v|v.kind(h).is_some_and(|k|k.id(h)==KIND)){
+   if JOY_KIND.get_existing(h,Holder::Entity(v.id())).ok().flatten()==Some(Joy::Gomoku.wire()){write_result(h,v,String::new());}
+  }
+ }
 pub(crate) fn visual(h:&mut dyn ClientHost,e:EntityRef)->Option<JoyVisual>{
  let v=e.vehicle(h)?;
  if !v.kind(h).is_some_and(|k|k.id(h)==KIND){return None}
  let kind=Joy::from_wire(JOY_KIND.get_existing(h,Holder::Entity(v.id())).ok().flatten()?)?;
- Some(JoyVisual{kind,seat:v.id(),uuid:v.known_uuid(h)})
+ let uuid=v.known_uuid(h);let game=if kind==Joy::Gomoku{let value=GAME_RESULT.get_existing(h,Holder::Entity(v.id())).ok().flatten().unwrap_or_default();result_for(&value,e.known_uuid(h),uuid)}else{0};
+ Some(JoyVisual{kind,seat:v.id(),uuid,game})
 }
 
 const FILE:&str="joy-bookshelves-v1.dat";
@@ -222,10 +259,10 @@ fn sit(h:&mut dyn ServerHost,l:LevelRef,p:[i32;3],passenger:EntityRef)->bool{
  }
 }
 // Higher-priority work may already own the navigation; never stop it.
-pub fn interrupt(h:&mut dyn ServerHost,e:EntityRef){super::maid_animals::cancel_home_meal(h,e.id());if is_ours(h,e){let _=e.stop_riding(h);}forget(e.id());}
+pub fn interrupt(h:&mut dyn ServerHost,e:EntityRef){super::maid_animals::cancel_home_meal(h,e.id());if is_ours(h,e){clear_game_ride(h,e);let _=e.stop_riding(h);}forget(e.id());}
 pub fn stop(h:&mut dyn ServerHost,e:EntityRef){
  super::maid_animals::cancel_home_meal(h,e.id());
- if is_ours(h,e){let _=e.stop_riding(h);}
+ if is_ours(h,e){clear_game_ride(h,e);let _=e.stop_riding(h);}
  if let Some(g)=prior(e.id()){
   if g.uuid==e.known_uuid(h).unwrap_or(0)&&e.level(h)==Some(g.level)&&h.mob(e).is_some_and(|m|m.navigation_speed(h).is_some_and(|s|(s-SPEED).abs()<0.0001)){
    if let Some(m)=h.mob(e){m.stop(h);}
@@ -246,6 +283,7 @@ pub fn tick_level(h:&mut dyn ServerHost,l:LevelRef,now:i64){
     if let Some(pass)=s.entity.passengers(h){for p in pass{let _=p.stop_riding(h);}}
     let _=s.entity.discard(h);remove=true;
    }else if s.entity.passengers(h).is_some_and(|p|p.is_empty()){
+    if s.kind==Joy::Gomoku{write_result(h,s.entity,String::new());}
     let start=*s.empty_since.get_or_insert(now);
     if now.saturating_sub(start)>10{let _=s.entity.discard(h);remove=true;}
    }else{s.empty_since=None;}
@@ -391,4 +429,18 @@ impl BlockPart for JoyBlock{
  assert_eq!(q.map(|(p,_)|p),[[5.,64.0625,-6.],[2.,64.0625,-6.],[2.,64.0625,-9.],[5.,64.0625,-9.]]);
  assert_eq!(q.map(|(_,y)|y),[135.,225.,-45.,45.]);assert!(picnic_seat(c,4).is_none());
  assert_eq!(Joy::from_wire(5),Some(Joy::Picnic));
+}
+#[cfg(test)]
+#[test]fn gomoku_result_is_bound_to_current_maid_and_seat(){
+ let win=format!("{:032x}:{:032x}:1",123,456);
+ let loss=format!("{:032x}:{:032x}:2",123,456);
+ assert_eq!(result_for(&win,Some(123),Some(456)),1);
+ assert_eq!(result_for(&loss,Some(123),Some(456)),2);
+ assert_eq!(result_for(&win,Some(124),Some(456)),0);
+ assert_eq!(result_for(&win,Some(123),Some(457)),0);
+ assert_eq!(result_for(&win,None,Some(456)),0);
+ assert_eq!(result_for("",Some(123),Some(456)),0);
+ assert!(parse_result("123:456:1").is_none());
+ assert!(parse_result(&format!("{:032x}:{:032x}:3",123,456)).is_none());
+ assert!(parse_result(&format!("{:032x}:{:032x}:1",0,456)).is_none());
 }

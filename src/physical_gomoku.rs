@@ -434,6 +434,7 @@ pub fn click(h: &mut dyn ServerHost, e: &mut RightClickBlockEvent<'_>) -> Option
     }
     if reset_box(x, z, f) || (p.entity().is_shift_key_down(h) == Some(true) && e.click.pos == c) {
         if be.merge_data(h, encode(&Round::default())) == Ok(true) {
+            super::maid_joy::game_result(h,l,c,maid,0);
             forget((l, c));
             let _ = p
                 .entity()
@@ -462,6 +463,7 @@ pub fn click(h: &mut dyn ServerHost, e: &mut RightClickBlockEvent<'_>) -> Option
             .play_sound(h, "minecraft:block.wood.hit", 0.8, 1.);
         if game::physical_wins(s.cells.as_bytes(), cell, b'X') {
             game::record_physical_win(h, maid);
+            super::maid_joy::game_result(h,l,c,maid,2);
             say(h, p, "\u{4f60}\u{8d62}\u{4e86}\u{ff01}");
         } else if !s.pending {
             say(h, p, "\u{5e73}\u{5c40}\u{3002}");
@@ -578,6 +580,7 @@ impl BlockEntityPart for Board {
             }
             let _ = m.play_sound(h, "minecraft:block.wood.hit", 0.8, 1.);
             if game::physical_wins(s.cells.as_bytes(), cell, b'O') {
+                super::maid_joy::game_result(h,l,c,m,1);
                 say(h, owner, "\u{5973}\u{4ec6}\u{8d62}\u{4e86}\u{ff01}");
             } else if game::physical_finished(s.cells.as_bytes()) {
                 say(h, owner, "\u{5e73}\u{5c40}\u{3002}");
