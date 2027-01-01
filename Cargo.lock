@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "tlm_nclr"
-version = "0.1.153"
+version = "0.1.154"
 dependencies = [
  "horizon-mod-api",
 ]

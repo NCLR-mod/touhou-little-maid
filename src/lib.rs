@@ -365,6 +365,7 @@ struct MaidMenu { window:i32, entity:EntityRef, page:usize, bag_page:usize, sele
 struct MaidPort {
     heart: OnceLock<ParticleKey>,
     heal_particle: OnceLock<ParticleKey>,
+    totem_particle: OnceLock<ParticleKey>,
     trail: OnceLock<ParticleKey>,
     magic: OnceLock<ParticleKey>,
     sweep: OnceLock<ParticleKey>,
@@ -548,13 +549,8 @@ impl Hooks for MaidPort {
         if kind==fairy::FAIRY{fairy::drop_power(host,event.entity);}
         if kind==MAID {
             if let Some(e)=host.entity(event.entity) {
-                if !matches!(event.source.damage_type,"minecraft:out_of_world"|"minecraft:generic_kill") &&
-                    maid_inventory::wear_bauble(host,event.entity,"touhou_little_maid:ultramarine_orb_elixir",6) {
-                    if let Some(l)=host.living(e) {
-                        if let Some(max)=l.max_health(host) {
-                            if l.set_health(host,max) {e.play_sound(host,"minecraft:block.glass.break",1.,1.);return Flow::Cancel;}
-                        }
-                    }
+                if maid_inventory::revive_bauble(host,e,event.source.damage_type,self.totem_particle.get().copied(),self.heart.get().copied()){
+                    return Flow::Cancel;
                 }
                 maid_inventory::favor_on_death(host,e);
                 speech::death(host,e);
@@ -581,6 +577,7 @@ impl Hooks for MaidPort {
         let _=self.magic.set(registrar.particle_key("minecraft:end_rod"));
         let _ = self.heart.set(registrar.particle_key("minecraft:heart"));
         let _ = self.heal_particle.set(registrar.particle_key("minecraft:entity_effect"));
+        let _ = self.totem_particle.set(registrar.particle_key("minecraft:totem_of_undying"));
         let _ = self.sweep.set(registrar.particle_key("minecraft:sweep_attack"));
         maid_items::register(registrar);gift_box::register(registrar);
         for name in ["camera","servant_bell","trumpet","kappa_compass","smart_slab_init","smart_slab_empty","photo","extinguisher","wireless_io","maid_egg","film","power_point","chair"] {

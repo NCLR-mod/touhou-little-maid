@@ -475,7 +475,7 @@ pub fn drop_storage(host:&mut dyn ServerHost,e:u32,drops:&mut Vec<ItemDrop>){
 
 fn bauble(host:&dyn Host,stack:&ItemStack)->bool {
  let id=stack.item().id(host);
- matches!(id.as_str(),"touhou_little_maid:mute_bauble"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:wireless_io")
+ matches!(id.as_str(),"minecraft:totem_of_undying"|"touhou_little_maid:mute_bauble"|"touhou_little_maid:ultramarine_orb_elixir"|"touhou_little_maid:explosion_protect_bauble"|"touhou_little_maid:fire_protect_bauble"|"touhou_little_maid:projectile_protect_bauble"|"touhou_little_maid:magic_protect_bauble"|"touhou_little_maid:fall_protect_bauble"|"touhou_little_maid:drown_protect_bauble"|"touhou_little_maid:nimble_fabric"|"touhou_little_maid:item_magnet_bauble"|"touhou_little_maid:wireless_io")
 }
 pub fn muted(host:&mut dyn ServerHost,id:u32)->bool {
  let limit=bauble_limit(favor(host,id));
@@ -669,6 +669,130 @@ pub fn wear_bauble(host:&mut dyn ServerHost,id:u32,name:&str,maximum:u32)->bool 
   return BAG.set(host,Holder::Entity(id),data).is_ok();
  }
  false
+}
+
+// Source BaubleItemHandler.fireEvent walks the sorted accessory slots and
+// stops at the first successful protection, not at a hardcoded item priority.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum ReviveKind { Totem, Elixir }
+fn revive_kind(id:&str,count:u32,damage:u32)->Option<ReviveKind>{
+ if count==0{return None}
+ match id{
+  "minecraft:totem_of_undying"=>Some(ReviveKind::Totem),
+  "touhou_little_maid:ultramarine_orb_elixir" if count==1&&damage<6=>Some(ReviveKind::Elixir),
+  _=>None,
+ }
+}
+fn first_revive(rows:impl IntoIterator<Item=(usize,ReviveKind)>,limit:usize)->Option<(usize,ReviveKind)>{
+ rows.into_iter().filter(|(i,_)|(BAUBLE_INDEX..BAUBLE_INDEX+limit.min(BAUBLE_COUNT)).contains(i)).min_by_key(|(i,_)|*i)
+}
+fn revive_cost(kind:ReviveKind,count:u32,damage:u32)->Option<(u32,u32)>{
+ match kind{
+  ReviveKind::Totem if count>0=>Some((count-1,damage)),
+  ReviveKind::Elixir if count==1&&damage<6=>Some((u32::from(damage+1<6),damage+1)),
+  _=>None
+ }
+}
+const TOTEM_EFFECTS:[(&str,i32,i32);3]=[("minecraft:regeneration",900,1),("minecraft:absorption",100,1),("minecraft:fire_resistance",800,0)];
+fn permits_revive(tagged:Option<bool>)->bool{tagged==Some(false)}
+fn revive_plan(h:&dyn Host,old:&StackList<ItemResource>,limit:usize)->Option<(ReviveKind,StackList<ItemResource>)>{
+ let (index,kind)=first_revive((BAUBLE_INDEX..BAUBLE_INDEX+limit.min(BAUBLE_COUNT)).filter_map(|i|{
+  let stack=peek(old,i)?;
+  Some((i,revive_kind(&stack.item().id(h),stack.count(),stack.damage())?))
+ }),limit)?;
+ let mut stack=peek(old,index)?;
+ let (count,damage)=revive_cost(kind,stack.count(),stack.damage())?;
+ let mut next=old.clone();
+ next[index]=if count==0{None}else{
+  stack.set_count(count).ok()?;
+  if kind==ReviveKind::Elixir{stack.set_damage(damage);}
+  Some((ItemResource::of(&stack),count))
+ };
+ Some((kind,next))
+}
+/// Source UndyingTotemBauble and ExtraLifeBauble. The native death hook
+/// lends the live dying mob; setting positive health before veto is required.
+/// Only a committed accessory debit may revive it. If health restoration
+/// is refused, the native transaction rolls back and death proceeds.
+pub(crate) fn revive_bauble(h:&mut dyn ServerHost,e:EntityRef,damage_type:&str,totem_particle:Option<ParticleKey>,heart:Option<ParticleKey>)->bool{
+ let Some(tag)=Identifier::parse_namespaced("minecraft:bypasses_invulnerability").and_then(|k|h.tags().key(&k))else{return false};
+ if !permits_revive(h.tags().damage_type_in_tag(damage_type,tag)){return false}
+ let Some(li)=h.living(e)else{return false};
+ if li.health(h).is_none_or(|v|!v.is_finite()||v>0.){return false}
+ let limit=bauble_limit(favor(h,e.id()));
+ let holder=Holder::Entity(e.id());
+ let Ok(old)=storage(h,e.id())else{return false};
+ let Some((kind,next))=revive_plan(h,&old,limit)else{return false};
+ let Some(max)=li.max_health(h).filter(|v|v.is_finite()&&*v>=1.)else{return false};
+ let effects=if kind==ReviveKind::Totem{
+  let Some(keys)=TOTEM_EFFECTS.iter().map(|(name,t,amp)|h.effect_key(name).map(|k|ActiveEffect::new(k,*t,*amp,false,true,true))).collect::<Option<Vec<_>>>()else{return false};
+  keys
+ }else{Vec::new()};
+ // Native ServerHost journals both mob health and entity attachments.
+ // Atomic debit + revive; no lost accessory if a health write is refused.
+ if h.transaction(|h,_|{
+  let current=storage(h,e.id()).map_err(|_|())?;
+  if !storage_unchanged(&old,&current){return Err(())}
+  BAG.set(h,holder,next).map_err(|_|())?;
+  if !li.set_health(h,if kind==ReviveKind::Totem{1.}else{max}){return Err(())}
+  Ok::<(),()>(())
+ }).is_err(){return false}
+ // Remove old effects before applying the original three native effects.
+ // Actual entity-event 35 / advancement trigger is not exposed by this SDK.
+ if kind==ReviveKind::Totem{
+  let _=li.remove_all_effects(h);
+  for effect in effects{let _=li.add_effect(h,&effect);}
+  let _=e.play_sound(h,"minecraft:item.totem.use",1.,1.);
+ }else{let _=e.play_sound(h,"minecraft:block.glass.break",1.,1.);}
+ if let (Some(level),Some(p),Some(key))=(e.level(h),e.position(h),if kind==ReviveKind::Totem{totem_particle}else{heart}){
+  let _=level.send_particles(h,&ParticleOptions::simple(key),None,[p[0],p[1]+0.8,p[2]],[0.35,0.55,0.35],0.08,if kind==ReviveKind::Totem{30}else{8});
+ }
+ true
+}
+#[test]fn original_death_bauble_priority_and_cost(){
+ let k=ReviveKind::Totem;let e=ReviveKind::Elixir;let b=BAUBLE_INDEX;
+ assert_eq!(first_revive([(b+2,e),(b,k)],10),Some((b,k)));
+ assert_eq!(first_revive([(b+1,k),(b,e)],10),Some((b,e)));
+ assert_eq!(first_revive([(b+10,k),(b-1,e)],10),None);
+ assert_eq!(first_revive([(b+10,k)],20),Some((b+10,k)));
+ assert_eq!(revive_cost(k,1,0),Some((0,0)));assert_eq!(revive_cost(k,2,0),Some((1,0)));
+ assert_eq!(revive_cost(e,1,4),Some((1,5)));assert_eq!(revive_cost(e,1,5),Some((0,6)));assert_eq!(revive_cost(e,1,6),None);
+ assert_eq!(revive_kind("minecraft:totem_of_undying",1,0),Some(k));
+ assert_eq!(revive_kind("minecraft:totem_of_undying",0,0),None);
+ assert_eq!(revive_kind("touhou_little_maid:ultramarine_orb_elixir",1,6),None);
+ assert_eq!(revive_kind("minecraft:apple",1,0),None);
+ assert!(permits_revive(Some(false)));assert!(!permits_revive(Some(true)));assert!(!permits_revive(None));
+ assert_eq!(TOTEM_EFFECTS,[("minecraft:regeneration",900,1),("minecraft:absorption",100,1),("minecraft:fire_resistance",800,0)]);
+}
+
+#[test]fn native_accessory_inventory_plan_preserves_unselected_and_locked_slots(){
+ use mod_api::prelude::ItemsHost;
+ let mut h=mod_api::testing::FakeHost::new();
+ let id=Identifier::parse_namespaced("minecraft:totem_of_undying").unwrap();
+ let elixir=Identifier::parse_namespaced("touhou_little_maid:ultramarine_orb_elixir").unwrap();
+ h.registries.resolve_items([id.clone(),elixir.clone()]).unwrap();
+ let totem=super::maid_items::tagged(&h,ItemStack::of(h.item_key(&id).unwrap()),[("test".into(),Tag::Int(42))].into()).unwrap();
+ let mut orb=super::maid_items::tagged(&h,ItemStack::of(h.item_key(&elixir).unwrap()),[("test".into(),Tag::Int(7))].into()).unwrap();
+ orb.set_damage(4);
+ assert!(accepts(&h,&Slot::Bag(BAUBLE_INDEX),&totem));
+ let mut old:StackList<ItemResource>=vec![None;BAUBLE_INDEX+BAUBLE_COUNT];
+ old[0]=Some((ItemResource::of(&totem),1)); // ordinary inventory must not revive
+ old[BAUBLE_INDEX+1]=Some((ItemResource::of(&orb),1));
+ old[BAUBLE_INDEX+2]=Some((ItemResource::of(&totem),1));
+ old[BAUBLE_INDEX+10]=Some((ItemResource::of(&totem),1));
+ let (kind,next)=revive_plan(&h,&old,10).unwrap();
+ assert_eq!(kind,ReviveKind::Elixir);
+ let mut worn=orb.clone();worn.set_damage(5);
+ assert_eq!(peek(&next,BAUBLE_INDEX+1),Some(worn));
+ assert_eq!(peek(&next,BAUBLE_INDEX+2),Some(totem.clone()));
+ assert_eq!(peek(&next,0),Some(totem.clone()));
+ assert_eq!(peek(&next,BAUBLE_INDEX+10),Some(totem.clone()));
+ let (_,next)=revive_plan(&h,&next,10).unwrap();
+ assert!(peek(&next,BAUBLE_INDEX+1).is_none());
+ let (kind,next)=revive_plan(&h,&next,10).unwrap();
+ assert_eq!(kind,ReviveKind::Totem);assert!(peek(&next,BAUBLE_INDEX+2).is_none());
+ assert!(revive_plan(&h,&next,10).is_none());
+ assert!(revive_plan(&h,&next,20).is_some());
 }
 
 /// Apply the creative substitute jizo to an owned maid, consuming one item.
