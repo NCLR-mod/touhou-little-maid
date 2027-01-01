@@ -438,7 +438,7 @@ pub fn feed_owner(host:&mut dyn ServerHost,level:LevelRef,maid:EntityRef,owner:u
  for i in 0..choice.plan.count{if target.apply_consume_effect(host,&one,i).ok().flatten().is_some(){accepted=true;}}
  if !accepted{return_owner_food(host,level,maid,a,choice.place,one);return false}
  if let Some(remainder)=choice.remainder{return_owner_food(host,level,maid,a,choice.place,remainder);}
- if let Some(l)=host.living(maid){let _=l.swing(host,Hand::Main,true);}
+ super::rig::attack(host,maid);
  player.entity().play_sound(host,&choice.sound,0.8,1.);
  true
 }

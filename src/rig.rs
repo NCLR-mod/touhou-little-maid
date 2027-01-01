@@ -62,18 +62,38 @@ fn beg_time(id:u32,partial:f32)->Option<f32>{
 }
 pub fn clear_beg_client(){BEG_VISUAL.lock().unwrap_or_else(|e|e.into_inner()).take();}
 static CLIENT_TICK:AtomicU32=AtomicU32::new(0);
-static ATTACKS:Mutex<Option<std::collections::HashMap<u32,(i32,u32)>>>=Mutex::new(None);
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SwingVisual{uuid:u128,seq:i32,start:Option<u32>}
+static ATTACKS:Mutex<Option<std::collections::HashMap<u32,SwingVisual>>>=Mutex::new(None);
+pub fn clear_attack_client(){ATTACKS.lock().unwrap_or_else(|e|e.into_inner()).take();}
 pub fn attack(host:&mut dyn ServerHost,e:EntityRef){
- if let Some(l)=host.living(e){let _=l.swing(host,Hand::Main,true);}
+ // Native starts are authoritative. A rejected duplicate or stale entity
+ // must not restart the render animation or alter attack/transaction timing.
+ let Some(l)=host.living(e)else{return};
+ if !l.swing(host,Hand::Main,true){return}
  let holder=Holder::Entity(e.id());
  let seq=ATTACK_SEQ.get_existing(host,holder).ok().flatten().unwrap_or(0).wrapping_add(1);
  let _=ATTACK_SEQ.set(host,holder,if seq==0{1}else{seq});
 }
-fn attack_weight(id:u32,partial:f32)->f32{
+fn observe_swing(old:Option<SwingVisual>,uuid:u128,seq:i32,tick:u32)->SwingVisual{
+ let start=match old.filter(|v|v.uuid==uuid){
+  Some(v) if v.seq==seq=>v.start,
+  Some(_) if seq!=0=>Some(tick),
+  _=>None, // baseline on first observation/reused id; no replay on join.
+ };
+ SwingVisual{uuid,seq,start}
+}
+fn elapsed(v:SwingVisual,tick:u32,partial:f32)->Option<f32>{
+ let t=tick.wrapping_sub(v.start?) as f32+if partial.is_finite(){partial.clamp(0.,1.)}else{0.};
+ (t<9.).then_some(t)
+}
+fn attack_elapsed(id:u32,partial:f32)->Option<f32>{
  let tick=CLIENT_TICK.load(Ordering::Relaxed);
  let map=ATTACKS.lock().unwrap_or_else(|e|e.into_inner());
- let Some((_,start))=map.as_ref().and_then(|m|m.get(&id))else{return 0.};
- let t=tick.wrapping_sub(*start) as f32+partial;
+ elapsed(*map.as_ref()?.get(&id)?,tick,partial)
+}
+fn fishing_swing_weight(t:Option<f32>)->f32{
+ let Some(t)=t else{return 0.};
  if t<2.{smooth(t/2.)}else if t<5.{1.-0.45*smooth((t-2.)/3.)}
  else if t<9.{0.55*(1.-smooth((t-5.)/4.))}else{0.}
 }
@@ -89,6 +109,7 @@ struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="home_meal_anim_data.rs"] mod home_meal_data;
 #[path="beg_anim_data.rs"] mod beg_data;
 #[path="gomoku_anim_data.rs"] mod gomoku_data;
+#[path="swing_anim_data.rs"] mod swing_data;
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -111,6 +132,7 @@ pub fn refresh(host:&dyn ClientHost) {
     JOY.lock().unwrap_or_else(|e|e.into_inner()).take();
     HOME_USES.lock().unwrap_or_else(|e|e.into_inner()).take();
     clear_beg_client();
+    clear_attack_client();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -182,6 +204,16 @@ fn layer_beg(frame:&mut Frame,time:f32){
     // root position and AllHead native target look stay independent.
     for track in beg_data::BEG.tracks{frame[track.bone].rot=layer[track.bone].rot;}
 }
+// The original swing controller is a separate one-shot layer. Apply its
+// authored joint offsets after locomotion smoothing so the 0.375 s clip
+// is not flattened into the former generic nine-tick arm wave.
+fn layer_swing(frame:&mut Frame,time:f32){
+    if !time.is_finite()||!(0.0..swing_data::SWING.length).contains(&time){return}
+    let layer=evaluate_clip(&swing_data::SWING,time);
+    for track in swing_data::SWING.tracks{
+       let i=track.bone;for k in 0..3{frame[i].rot[k]+=layer[i].rot[k];}
+    }
+}
 fn mix(a:&mut Frame,b:&Frame,w:f32) {
     let w=w.clamp(0.,1.);
     for (a,b) in a.iter_mut().zip(b) {
@@ -215,6 +247,9 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let idle_time=age/20.+(e.id%17) as f32*1.21;
     let mut frame=evaluate(IDLE,idle_time);
     let death=l.map_or(0.,|s|s.death_time);
+    let swing_elapsed=attack_elapsed(e.id,e.partial);
+    let swing_time=swing_elapsed.map(|t|t/20.).filter(|&t|t<swing_data::SWING.length);
+    let swing_layer=death<=0.&&!matches!(pose,Pose::Sleeping|Pose::Dying)&&!wait&&!fishing&&joy.is_none()&&aim_pose(e.id).is_none();
     if death>0. || pose==Pose::Dying {frame=evaluate(DEATH,death/20.);}
     else if pose==Pose::Sitting {
         if let Some(v)=joy{frame=joy_frame(v.kind,(age-pose_start)/20.);if v.kind==Joy::Gomoku{layer_game_result(&mut frame,v.game);}}
@@ -231,7 +266,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     if death<=0.&&pose==Pose::Sitting&&joy.is_some_and(|v|v.kind==Joy::Picnic){
         if let Some((mode,t))=home_use(e.id,e.partial){layer_home_use(&mut frame,mode,t);}
     }
-    if death<=0.&&pose==Pose::Standing&&!l.is_some_and(|s|s.is_in_water)&&aim_pose(e.id).is_none()&&attack_weight(e.id,e.partial)<=0. {
+    if death<=0.&&pose==Pose::Standing&&!l.is_some_and(|s|s.is_in_water)&&aim_pose(e.id).is_none()&&swing_time.is_none() {
         if let Some(t)=beg_time(e.id,e.partial){layer_beg(&mut frame,t);}
     }
     let hurt_time=(age-hurt)/20.;
@@ -247,7 +282,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     }
     if pose!=Pose::Sleeping && death<=0. {
         let aimed=if !wait&&!fishing&&joy.is_none(){aim_pose(e.id)}else{None};
-        let swing=attack_weight(e.id,e.partial);
+        let swing=fishing_swing_weight(swing_elapsed);
         // Native bobber is cast by this maid. Preserve the original seated
         // lower body and layer a compatible one-handed rod-holding pose.
         if fishing{
@@ -258,16 +293,6 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
                     _=>None,
                 };
                 if let Some(dst)=dst{for k in 0..3{frame[i].rot[k]=dst[k]-b.base[k];}}
-            }
-        }
-        if !wait && !fishing && joy.is_none() && aimed.is_none() && swing>0. {
-            for (i,b) in BONES.iter().enumerate(){
-                match b.name {
-                    "RightArm"=>{frame[i].rot[0]-=105.*swing;frame[i].rot[1]-=14.*swing;},
-                    "RightForeArm"=>{frame[i].rot[0]-=18.*swing;},
-                    "UpperBody"=>{frame[i].rot[1]+=14.*swing;},
-                    _=>{}
-                }
             }
         }
         let pitch=l.map_or(e.pitch,|s|s.x_rot);
@@ -313,6 +338,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     }
     let history=History{age,red,hurt,pose,joy,pose_start,frame};
     if let Some(i)=idx {h[i].1=history;} else {if h.len()>=256{h.swap_remove(0);}h.push((e.id,history));}
+    if swing_layer{if let Some(t)=swing_time{layer_swing(&mut frame,t);}}
     frame
 }
 fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;6],id:u32,draw:&mut dyn BlockEntityDrawContext)->Result<(),ModelError>{
@@ -381,9 +407,15 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     let attacks=attacks.get_or_insert_with(std::collections::HashMap::new);
     attacks.retain(|id,_|seen.contains(id));
     for &id in seen {
-        if let Ok(Some(seq))=ATTACK_SEQ.get_existing(host,Holder::Entity(id)){
-            if seq!=0 && attacks.get(&id).is_none_or(|(old,_)|*old!=seq){attacks.insert(id,(seq,tick));}
-        }
+        let current=(||{
+            let entity=host.entity(id)?;
+            let uuid=entity.known_uuid(host).filter(|&u|u!=0)?;
+            let seq=ATTACK_SEQ.get_existing(host,Holder::Entity(id)).ok()?.unwrap_or(0);
+            Some((uuid,seq))
+        })();
+        if let Some((uuid,seq))=current{
+            attacks.insert(id,observe_swing(attacks.get(&id).copied(),uuid,seq,tick));
+        }else{attacks.remove(&id);}
     }
     }
     {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5|7)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
@@ -591,4 +623,31 @@ mod original_joy_tests {
  }
  let mut draw=base;layer_game_result(&mut draw,0);
  assert_eq!(draw[idx("LeftArm")].rot,base[idx("LeftArm")].rot);
+}
+
+#[test]fn original_native_swing_clock_ignores_old_or_reused_holder(){
+ let a=observe_swing(None,42,7,100);
+ assert_eq!(elapsed(a,100,0.),None);
+ let b=observe_swing(Some(a),42,8,102);
+ assert_eq!(elapsed(b,104,0.5),Some(2.5));
+ assert_eq!(elapsed(observe_swing(Some(b),42,8,104),104,0.5),Some(2.5));
+ assert_eq!(elapsed(b,111,0.),None);
+ assert_eq!(elapsed(observe_swing(Some(b),43,8,105),105,0.),None);
+ assert_eq!(elapsed(observe_swing(Some(b),42,0,105),105,0.),None);
+ let wrap=SwingVisual{uuid:42,seq:9,start:Some(u32::MAX)};
+ assert_eq!(elapsed(wrap,0,0.25),Some(1.25));
+}
+#[test]fn original_winefox_swing_keys_preserve_other_joints(){
+ let idx=|name|BONES.iter().position(|b|b.name==name).unwrap();
+ let ra=idx("RightArm");let rf=idx("RightForeArm");
+ assert_eq!(swing_data::SWING.tracks.len(),2);
+ assert_eq!(swing_data::SWING.tracks.iter().map(|t|t.keys.len()).sum::<usize>(),14);
+ let base=evaluate(WALK,0.18);
+ let mut frame=base;layer_swing(&mut frame,0.0833);
+ for (k,expected) in [3.52,-1.12,-18.13].into_iter().enumerate(){
+    assert!((frame[ra].rot[k]-base[ra].rot[k]-expected).abs()<0.001);
+ }
+ assert!((frame[rf].rot[0]-base[rf].rot[0]+122.5).abs()<0.001);
+ for i in 0..N{if i!=ra&&i!=rf{assert_eq!(frame[i].rot,base[i].rot);} assert_eq!(frame[i].pos,base[i].pos);assert_eq!(frame[i].scale,base[i].scale);}
+ for time in [0.,0.375,0.6,f32::NAN]{let mut v=base;layer_swing(&mut v,time);assert_eq!(v[ra].rot,base[ra].rot);assert_eq!(v[rf].rot,base[rf].rot);}
 }
