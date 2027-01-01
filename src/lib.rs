@@ -449,7 +449,7 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();rig::clear_beg_client();rig::clear_attack_client();}
+    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();rig::clear_beg_client();rig::clear_attack_client();rig::clear_ride_client();}
     fn player_logged_out(&self,_:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){fox_scroll_ui::forget_player(event.player);maid_beacon_ui::forget_player(event.player);}
     fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();maid_follow::reset_beg();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}

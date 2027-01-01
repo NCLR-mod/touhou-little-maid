@@ -111,6 +111,44 @@ struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="gomoku_anim_data.rs"] mod gomoku_data;
 #[path="swing_anim_data.rs"] mod swing_data;
 #[path="swim_stand_anim_data.rs"] mod swim_stand_data;
+#[path="ride_anim_data.rs"] mod ride_data;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Ride{Boat,Chair}
+static RIDE:Mutex<Option<std::collections::HashMap<u32,Ride>>>=Mutex::new(None);
+pub fn clear_ride_client(){RIDE.lock().unwrap_or_else(|e|e.into_inner()).take();}
+fn ride_visual(id:u32)->Option<Ride>{RIDE.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
+fn ride_kind(passenger:Option<bool>,kind:Option<&str>)->Option<Ride>{
+    if passenger!=Some(true){return None}
+    let kind=kind?;
+    let boat=kind.strip_prefix("minecraft:").is_some_and(|name|name=="boat"||name.ends_with("_boat")||name=="bamboo_raft"||name=="bamboo_chest_raft");
+    Some(if boat{Ride::Boat}else{Ride::Chair})
+}
+fn actual_ride(host:&dyn ClientHost,e:EntityRef)->Option<Ride>{
+    let passenger=e.is_passenger(host);
+    if passenger!=Some(true){return None}
+    let vehicle=e.vehicle(host)?;
+    let level=e.level(host)?;
+    if vehicle==e||vehicle.level(host)!=Some(level)||host.entity(vehicle.id())!=Some(vehicle){return None}
+    let kind=vehicle.kind(host)?.id(host);
+    ride_kind(passenger,Some(&kind))
+}
+fn native_render_pose(pose:Pose,wait:bool,fishing:bool,joy:bool,ride:Option<Ride>)->Pose{
+    // Original death/sleep/visual swimming are highest priority, followed
+    // by actual ride, joy and sitting. No pose is inferred from movement.
+    if matches!(pose,Pose::Dying|Pose::Sleeping|Pose::Swimming){pose}
+    else if wait||fishing||joy||ride.is_some(){Pose::Sitting}else{pose}
+}
+fn ride_frame(kind:Ride,time:f32)->Frame{
+    match kind{
+        Ride::Boat=>evaluate_clip(&ride_data::BOAT,time),
+        Ride::Chair=>{
+            let mut frame=evaluate_clip(&ride_data::CHAIR,time);
+            let t=if time.is_finite(){time.rem_euclid(ride_data::CHAIR.length)}else{0.};
+            for s in ride_data::CHAIR_SINES{frame[s.bone].rot[s.axis]+=(s.phase+t*s.rate).to_radians().sin()*s.amplitude;}
+            frame
+        }
+    }
+}
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -123,7 +161,7 @@ struct Joint { pos:[f32;3],rot:[f32;3],scale:[f32;3] }
 const IDENTITY:Joint=Joint{pos:[0.;3],rot:[0.;3],scale:[1.;3]};
 type Frame=[Joint;N];
 static MODELS:Mutex<Option<Arc<Vec<ModelRef>>>>=Mutex::new(None);
-struct History { age:f32,red:bool,hurt:f32,pose:Pose,joy:Option<JoyVisual>,pose_start:f32,frame:Frame }
+struct History { age:f32,red:bool,hurt:f32,pose:Pose,joy:Option<JoyVisual>,ride:Option<Ride>,pose_start:f32,frame:Frame }
 static HISTORY:Mutex<Option<Vec<(u32,History)>>>=Mutex::new(None);
 pub fn names()->impl Iterator<Item=String> {MODEL_NAMES.iter().map(|n|format!("touhou_little_maid:maid/{n}"))}
 pub fn refresh(host:&dyn ClientHost) {
@@ -134,6 +172,7 @@ pub fn refresh(host:&dyn ClientHost) {
     HOME_USES.lock().unwrap_or_else(|e|e.into_inner()).take();
     clear_beg_client();
     clear_attack_client();
+    clear_ride_client();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -255,14 +294,14 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     let joy=joy_visual(e.id);
     let fishing=joy.is_none()&&super::fishing::visual(e.id);
     let native_pose=l.map_or(Pose::Standing,|s|s.pose);
-    let pose=if matches!(native_pose,Pose::Dying|Pose::Sleeping|Pose::Swimming){native_pose}
-        else if wait||fishing||joy.is_some(){Pose::Sitting}else{native_pose};
+    let ride=ride_visual(e.id);
+    let pose=native_render_pose(native_pose,wait,fishing,joy.is_some(),ride);
     let red=l.is_some_and(|v|v.has_red_overlay);
     let mut map=HISTORY.lock().unwrap_or_else(|e|e.into_inner());
     let h=map.get_or_insert_with(Vec::new);
     let idx=h.iter().position(|(id,_)|*id==e.id);
     let prev=idx.map(|i|&h[i].1).filter(|x|age>=x.age && age-x.age<20.);
-    let pose_start=prev.filter(|x|x.pose==pose&&x.joy==joy).map_or(age,|x|x.pose_start);
+    let pose_start=prev.filter(|x|x.pose==pose&&x.joy==joy&&x.ride==ride).map_or(age,|x|x.pose_start);
     let hurt=if red && prev.is_none_or(|x|!x.red){age}else{prev.map_or(-100.,|x|x.hurt)};
     let idle_time=age/20.+(e.id%17) as f32*1.21;
     let mut frame=evaluate(IDLE,idle_time);
@@ -273,6 +312,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     if death>0. || pose==Pose::Dying {frame=evaluate(DEATH,death/20.);}
     else if pose==Pose::Sitting {
         if let Some(v)=joy{frame=joy_frame(v.kind,(age-pose_start)/20.);if v.kind==Joy::Gomoku{layer_game_result(&mut frame,v.game);}}
+        else if let Some(kind)=ride.filter(|_|!fishing){frame=ride_frame(kind,(age-pose_start)/20.);}
         else{frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
     }
     else if pose==Pose::Sleeping {frame=evaluate(SLEEP,(age-pose_start)/20.);}
@@ -359,7 +399,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         let dt=(age-prev.age).max(0.);
         if dt>0. {let mut old=prev.frame;mix(&mut old,&frame,1.-(-dt/1.5).exp());frame=old;}
     }
-    let history=History{age,red,hurt,pose,joy,pose_start,frame};
+    let history=History{age,red,hurt,pose,joy,ride,pose_start,frame};
     if let Some(i)=idx {h[i].1=history;} else {if h.len()>=256{h.swap_remove(0);}h.push((e.id,history));}
     if swing_layer{if let Some(t)=swing_time{layer_swing(&mut frame,t);}}
     frame
@@ -472,6 +512,10 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     // attachment on the maid, another vehicle, or missing seat cannot choose a Joy pose.
     let joys=seen.iter().filter_map(|&id|host.entity(id).and_then(|e|super::maid_joy::visual(host,e)).map(|v|(id,v))).collect();
     *JOY.lock().unwrap_or_else(|e|e.into_inner())=Some(joys);
+    // Rebuilt only for visible maids each client tick from the native
+    // SetPassengers graph. No saved synthetic ride flags or per-frame host calls.
+    let rides=seen.iter().filter_map(|&id|host.entity(id).and_then(|e|actual_ride(host,e)).map(|ride|(id,ride))).collect();
+    *RIDE.lock().unwrap_or_else(|e|e.into_inner())=Some(rides);
     let mut use_guard=HOME_USES.lock().unwrap_or_else(|e|e.into_inner());let uses=use_guard.get_or_insert_with(std::collections::HashMap::new);
     uses.retain(|id,_|seen.contains(id));
     for &id in seen{
@@ -715,5 +759,42 @@ mod swim_stand_tests{
   assert_eq!(measured_ground_speed(0.),0.);
   assert_eq!(measured_ground_speed(41.),0.);
   assert_eq!(measured_ground_speed(f32::NAN),0.);
+ }
+}
+
+#[cfg(test)]
+mod ride_animation_tests{
+ use super::*;
+ fn bone(name:&str)->usize{BONES.iter().position(|b|b.name==name).unwrap()}
+ #[test]fn real_passenger_relation_and_vehicle_kind_required(){
+  for n in ["minecraft:oak_boat","minecraft:oak_chest_boat","minecraft:bamboo_raft","minecraft:bamboo_chest_raft","minecraft:boat"]{
+   assert_eq!(ride_kind(Some(true),Some(n)),Some(Ride::Boat));
+   assert_eq!(ride_kind(Some(false),Some(n)),None);
+   assert_eq!(ride_kind(None,Some(n)),None);
+  }
+  for n in ["minecraft:camel","minecraft:happy_ghast","minecraft:minecart","touhou_little_maid:chair","custom:oak_boat"]{
+   assert_eq!(ride_kind(Some(true),Some(n)),Some(Ride::Chair));
+  }
+  assert_eq!(ride_kind(Some(true),None),None);
+ }
+ #[test]fn original_pose_priority_preserves_death_sleep_and_swim(){
+  for p in [Pose::Dying,Pose::Sleeping,Pose::Swimming]{assert_eq!(native_render_pose(p,true,true,true,Some(Ride::Boat)),p);}
+  assert_eq!(native_render_pose(Pose::Standing,false,false,false,Some(Ride::Chair)),Pose::Sitting);
+  assert_eq!(native_render_pose(Pose::Crouching,false,false,false,Some(Ride::Boat)),Pose::Sitting);
+  assert_eq!(native_render_pose(Pose::Standing,false,false,false,None),Pose::Standing);
+  assert_eq!(native_render_pose(Pose::Standing,false,true,false,None),Pose::Sitting);
+ }
+ #[test]fn original_chair_and_boat_tracks_and_sine_axes(){
+  assert_eq!(ride_data::CHAIR.tracks.len(),69);assert_eq!(ride_data::CHAIR_SINES.len(),12);
+  assert_eq!(ride_data::BOAT.tracks.len(),34);
+  let c=ride_frame(Ride::Chair,0.);let b=ride_frame(Ride::Boat,0.);
+  assert_eq!(c[bone("Root")].pos,[0.,-16./24.,0.]);
+  assert_eq!(c[bone("RightLeg")].rot,[-82.5,0.,0.]);
+  assert_eq!(c[bone("RightLowerLeg")].rot,[80.5,0.,0.]);
+  assert_eq!(ride_frame(Ride::Chair,0.5)[bone("RightLowerLeg")].rot,[82.5,0.,0.]);
+  assert_eq!(ride_frame(Ride::Chair,4.)[bone("RightLowerLeg")].rot,c[bone("RightLowerLeg")].rot);
+  assert_eq!(b[bone("Root")].rot,[-90.,0.,0.]);
+  assert_eq!(b[bone("Root")].pos,[0.,0.75,0.625]);
+  assert_eq!(ride_frame(Ride::Boat,12.)[bone("Root")].rot,b[bone("Root")].rot);
  }
 }
