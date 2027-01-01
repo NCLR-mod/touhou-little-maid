@@ -50,6 +50,7 @@ mod maid_beacon;
 mod maid_beacon_ui;
 mod speech;
 mod voice_clips;
+mod maid_subconfig;
 mod rig;
 use mod_api::*;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -987,6 +988,20 @@ impl Hooks for MaidPort {
           // A stale skin-picker session returns to the regular inventory.
           if session.view==4{session.view=0;session.selected=None;}
           // 设备页（工作台/熔炉/水箱）：整页自己处理，处理完刷新槽位并返回。
+          // Reserved wire Slot/SWAP for config. Every other mode on this
+          // settings view is a no-op: delayed config packets cannot move items
+          // or trigger home/ride/pickup controls in a different page.
+          if session.view==maid_subconfig::VIEW || (event.mode==2&&index==maid_subconfig::COMMAND_SLOT){
+            match maid_subconfig::wire(session.view,event.mode as i32,index,event.button as i32){
+              Some(maid_subconfig::Wire::Open)=>{session.view=maid_subconfig::VIEW;session.selected=None;}
+              Some(maid_subconfig::Wire::Close)=>{session.view=0;session.selected=None;}
+              Some(maid_subconfig::Wire::Change(change))=>{let _=maid_subconfig::apply(host,session.entity,change);}
+              None=>{}
+            }
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
+            let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           if session.view!=0 {
             let mut touched=false;
             match (event.mode,index) {

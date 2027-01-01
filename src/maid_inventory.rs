@@ -176,6 +176,9 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   if work==21 {let (board,wins,pending,latest)=super::maid_board::snapshot(host,id);data.insert("board".into(),Tag::String(board.as_str().into()));data.insert("board_wins".into(),Tag::Int(wins));data.insert("board_pending".into(),Tag::Int(i32::from(pending)));data.insert("board_latest".into(),Tag::Int(latest));}
   if view==2 {let lv=e.level(host);let (p,f)=super::maid_oven::status(host,id,lv);data.insert("prog".into(),Tag::Int(p));data.insert("flame".into(),Tag::Int(f));}
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
+  let config=super::maid_subconfig::read(host,id).unwrap_or_default();
+  data.insert("chat_bubble".into(),Tag::Int(i32::from(config.chat)));
+  data.insert("sound_frequency".into(),Tag::Int(i32::from(config.sound)*10));
   let _=s.set_components([("minecraft:custom_data".into(),Tag::Compound(data))].into());
  }
  if view==1 {
@@ -205,6 +208,11 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   for i in 0..42{out[i]=None;}
   out[BACKPACK]=control(host,"minecraft:water_bucket","tank_back");
   out[FOLLOW]=None;out[STAND_SLOT]=None;out[SIT]=None;out[VOICE]=None;
+ }
+ if view==super::maid_subconfig::VIEW {
+  for i in 0..CONTAINER{if i!=STATUS{out[i]=None;}}
+  out[BACKPACK]=control(host,"minecraft:barrier","config_back");
+  out[super::maid_subconfig::COMMAND_SLOT]=control(host,"minecraft:feather","config_control");
  }
  out
 }

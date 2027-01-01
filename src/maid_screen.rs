@@ -19,7 +19,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),BoardCell(usize),Close,Device,Home,Pickup,PickupMode,Rideable,BagPage,Shift(bool)}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),BoardCell(usize),Close,Device,Home,Pickup,PickupMode,Rideable,BagPage,Shift(bool),ConfigOpen,ConfigClose,ConfigChange(u8)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<VecDeque<Request>>=Mutex::new(VecDeque::new());
@@ -129,6 +129,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
    1=>draw_craft(host,d,l,menu,mouse),
    2=>draw_oven(host,d,l,menu,mouse),
    3=>draw_tank(host,d,l,menu,mouse),
+   super::maid_subconfig::VIEW=>draw_config(host,d,l,menu,id,mouse),
 
    _=>{panel(d,l,[1.,1.,336.,230.]);label(d,l,8.,7.,"设备界面",0xff404040);label(d,l,8.,40.,"该背包的界面还在制作中。",0xff606060);
        button(d,l,[8.,200.,62.,20.],l.hit(mouse,[8.,200.,62.,20.]),false,true);label(d,l,24.,206.,"返回",0xffffffff);
@@ -194,6 +195,8 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
  }
  label(d,l,5.,223.,&format!("{}/{}",page+1,pages()),muted);
  label(d,l,93.,7.,"酒狐",dark);
+ button(d,l,CONFIG_BTN,l.hit(mouse,CONFIG_BTN),false,true);
+ label(d,l,129.,7.,&loc(host,"maid_config","设置"),0xffffffff);
  rect(d,l,[90.,20.,70.,90.],0xff151515);
  // Actual entity renderer is used even inside the UI in NCLR.
  let view=l.r(91.,21.,68.,88.);let box_rect=[view[0],view[1],view[0]+view[2],view[1]+view[3]];
@@ -272,7 +275,7 @@ pub fn render(host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
 
 fn view_of(host:&dyn ClientHost,menu:MenuRef)->usize{
  let status=menu.slot(host,inv::STATUS).flatten();
- status.as_ref().and_then(|s|inv::status_data(host,s,"view")).unwrap_or(0).clamp(0,3) as usize
+ match status.as_ref().and_then(|s|inv::status_data(host,s,"view")).unwrap_or(0){v @ 0..=3=>v as usize,5=>super::maid_subconfig::VIEW,_=>0}
 }
 fn device_kind(host:&dyn ClientHost,menu:MenuRef)->usize{
  let Some(pack)=menu.slot(host,inv::BACKPACK).flatten()else{return 0};
@@ -284,6 +287,46 @@ fn device_kind(host:&dyn ClientHost,menu:MenuRef)->usize{
 fn craft_rect(i:usize)->[f32;4]{[180.+(i%3) as f32*24.,52.+(i/3) as f32*24.,22.,22.]}
 const RESULT:[f32;4]=[274.,78.,24.,24.];
 const BACK_BTN:[f32;4]=[8.,200.,62.,20.];
+const CONFIG_BTN:[f32;4]=[127.,4.,33.,14.];
+const CHAT_BTN:[f32;4]=[224.,40.,83.,22.];
+const SOUND_DOWN:[f32;4]=[224.,72.,24.,22.];
+const SOUND_UP:[f32;4]=[283.,72.,24.,22.];
+const PICK_PREV:[f32;4]=[224.,104.,24.,22.];
+const PICK_NEXT:[f32;4]=[283.,104.,24.,22.];
+fn config_action(l:Layout,m:[f32;2])->Option<Action>{
+ for (r,c) in [(CHAT_BTN,0u8),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4)]{
+  if l.hit(m,r){return Some(Action::ConfigChange(c))}
+ }
+ if l.hit(m,BACK_BTN){return Some(Action::ConfigClose)}
+ None
+}
+fn draw_config(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,id:u32,mouse:[f32;2]){
+ panel(d,l,[1.,1.,336.,230.]);
+ let status=menu.slot(host,inv::STATUS).flatten();let read=|k:&str|status.as_ref().and_then(|s|inv::status_data(host,s,k));
+ label(d,l,10.,9.,&loc(host,"maid_config_title","女仆个人设置"),0xff404040);
+ rect(d,l,[10.,26.,91.,133.],0xff151515);
+ if let Some(id)=host.entity(id){
+  let r=l.r(11.,27.,89.,131.);
+  let _=d.entity(&GuiEntity::existing(id),GuiEntityView::new([r[0],r[1],r[0]+r[2],r[1]+r[3]],60.*l.scale,0.,GuiEntityLook::Turned{yaw:0.,pitch:0.}));
+ }
+ let on=read("chat_bubble")!=Some(0);
+ label(d,l,113.,47.,&loc(host,"maid_config_chat","聊天气泡"),0xff404040);
+ button(d,l,CHAT_BTN,l.hit(mouse,CHAT_BTN),on,true);
+ label(d,l,249.,47.,&loc(host,if on{"maid_config_on"}else{"maid_config_off"},if on{"开启"}else{"关闭"}),0xffffffff);
+ let freq=read("sound_frequency").unwrap_or(100).clamp(0,100);
+ label(d,l,113.,79.,&loc(host,"maid_config_sound","语音频率"),0xff404040);
+ button(d,l,SOUND_DOWN,l.hit(mouse,SOUND_DOWN),false,freq>0);
+ button(d,l,SOUND_UP,l.hit(mouse,SOUND_UP),false,freq<100);
+ label(d,l,233.,79.,"-",0xffffffff);label(d,l,292.,79.,"+",0xffffffff);
+ label(d,l,251.,79.,&format!("{freq}%"),0xff8a5b00);
+ label(d,l,113.,111.,&loc(host,"maid_config_pickup","拾取类型"),0xff404040);
+ button(d,l,PICK_PREV,l.hit(mouse,PICK_PREV),false,true);button(d,l,PICK_NEXT,l.hit(mouse,PICK_NEXT),false,true);
+ label(d,l,232.,111.,"<",0xffffffff);label(d,l,292.,111.,">",0xffffffff);
+ let (key,fallback)=match read("pickup_type").unwrap_or(2){0=>("maid_config_pickup_items","物品"),1=>("maid_config_pickup_xp","经验"),_=>("maid_config_pickup_all","全部")};
+ label(d,l,252.,111.,&loc(host,key,fallback),0xff404040);
+ label(d,l,113.,145.,&loc(host,"maid_config_saved","设置保存于当前女仆"),0xff606060);
+ button(d,l,BACK_BTN,l.hit(mouse,BACK_BTN),false,true);label(d,l,27.,206.,&loc(host,"maid_config_back","返回"),0xffffffff);
+}
 const CLEAR_BTN:[f32;4]=[78.,200.,62.,20.];
 fn draw_craft(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
  panel(d,l,[1.,1.,336.,230.]);
@@ -413,6 +456,10 @@ pub fn press(host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_
  press_at(menu,*l,page,mouse,event.button,view,device,bag_has_page)
 }
 fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:usize,device:usize,bag_has_page:bool)->Flow{
+ if view==super::maid_subconfig::VIEW {
+  if button==0{if let Some(a)=config_action(l,mouse){queue(menu,a);}}
+  return Flow::Cancel;
+ }
  if view!=0 {
   if button==0 {
    match view {
@@ -444,6 +491,7 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
  if button==1&&l.hit(mouse,[137.,211.,23.,15.]){queue(menu,Action::PickupMode);return Flow::Cancel}
  if (button==0||button==1)&&l.hit(mouse,[90.,150.,70.,15.]){queue(menu,Action::Shift(button==1));return Flow::Cancel}
  if button==0{
+  if l.hit(mouse,CONFIG_BTN){queue(menu,Action::ConfigOpen);return Flow::Cancel}
   if l.hit(mouse,RIDE_RECT){queue(menu,Action::Rideable);return Flow::Cancel}
   if l.hit(mouse,[317.,4.,16.,14.]){queue(menu,Action::Close);return Flow::Cancel}
   if l.hit(mouse,[47.,4.,14.,14.]){*page=page.saturating_sub(1);return Flow::Cancel}
@@ -473,6 +521,21 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).pop_front()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCell(i)=>{if let Some((slot,button))=super::maid_board::wire_cell(i){req.menu.click(host,&[MenuClick::Swap{slot,with:SwapWith::Hotbar(button)}]);}},Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::PickupMode=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(4)}]);},Action::Rideable=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(3)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::BoardCell(i)=>{if let Some((slot,button))=super::maid_board::wire_cell(i){req.menu.click(host,&[MenuClick::Swap{slot,with:SwapWith::Hotbar(button)}]);}},Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::PickupMode=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(4)}]);},Action::Rideable=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(3)}]);},Action::ConfigOpen=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::OPEN)}]);},Action::ConfigClose=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::CLOSE)}]);},Action::ConfigChange(c)=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(c)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 
+
+
+#[test]
+fn config_controls_have_non_overlapping_scaled_hitboxes(){
+ for size in [[338.,232.],[700.,500.],[190.,140.]]{
+  let l=Layout::new(size);
+  for (r,code) in [(CHAT_BTN,0),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4)]{
+   let r=l.r(r[0],r[1],r[2],r[3]);
+   assert!(matches!(config_action(l,[r[0]+r[2]/2.,r[1]+r[3]/2.]),Some(Action::ConfigChange(v)) if v==code));
+  }
+  let r=l.r(BACK_BTN[0],BACK_BTN[1],BACK_BTN[2],BACK_BTN[3]);
+  assert!(matches!(config_action(l,[r[0]+r[2]/2.,r[1]+r[3]/2.]),Some(Action::ConfigClose)));
+  let r=l.r(170.,180.,1.,1.);assert!(config_action(l,[r[0],r[1]]).is_none());
+ }
+}

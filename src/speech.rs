@@ -26,7 +26,7 @@ fn now(host:&dyn Host,e:EntityRef)->Option<i64>{e.level(host)?.game_time(host)}
 fn spread(id:u32,seq:u32)->u32{let mut v=id.wrapping_mul(0x9e3779b9).wrapping_add(seq.wrapping_mul(0x85ebca6b));v^=v>>16;v=v.wrapping_mul(0x7feb352d);v^(v>>15)}
 fn gap(id:u32,seq:u32)->i64{1800+(spread(id,seq)%1201) as i64}
 fn timer(id:u32,t:i64)->Timer{Timer{next:t+gap(id,0),last_hurt:t-100,until:t,seq:0}}
-fn emit(host:&mut dyn ServerHost,e:EntityRef,t:i64,kind:i32,sticker:u8,face:u8){
+fn emit(host:&mut dyn ServerHost,e:EntityRef,t:i64,kind:i32,sticker:u8,face:u8,test:bool){
  let (clips,volume)=match kind {
   IDLE=>(voice_clips::IDLE,0.65),
   HURT=>(voice_clips::HURT,0.9),
@@ -35,18 +35,23 @@ fn emit(host:&mut dyn ServerHost,e:EntityRef,t:i64,kind:i32,sticker:u8,face:u8){
   _=>(&[][..],0.)
  };
  if kind!=FACE && super::maid_inventory::muted(host,e.id()){return;}
+ let config=super::maid_subconfig::read(host,e.id()).unwrap_or_default();
  let duration=if clips.is_empty(){65}else{
   let (sound,dt)=clips[(spread(e.id(),t as u32) as usize)%clips.len()];
-  if !e.play_sound(host,sound,volume,1.){return;}
+  if super::maid_subconfig::sound_allowed(config.sound,spread(e.id()^0xdeadbeef,t as u32),test){
+   if !e.play_sound(host,sound,volume,1.){return;}
+  }
   dt.max(25)
  };
- let _=BUBBLE.set(host,Holder::Entity(e.id()),Bubble{kind,end:t+duration,sticker,face});
+ if config.chat {let _=BUBBLE.set(host,Holder::Entity(e.id()),Bubble{kind,end:t+duration,sticker,face});}
+ else {clear_bubble(host,e);}
 }
 pub fn join(host:&mut dyn ServerHost,e:EntityRef){
  let t=now(host,e).unwrap_or(0);let mut g=SERVER.lock().unwrap_or_else(|e|e.into_inner());let s=g.get_or_insert_with(ServerState::default);
  s.timers.insert(e.id(),timer(e.id(),t));s.hurt.remove(&e.id());drop(g);
  let _=BUBBLE.remove(host,Holder::Entity(e.id()));
 }
+pub fn clear_bubble(host:&mut dyn ServerHost,e:EntityRef){if BUBBLE.get_existing(host,Holder::Entity(e.id())).ok().flatten().is_some(){let _=BUBBLE.remove(host,Holder::Entity(e.id()));}}
 pub fn leave(id:u32){let mut g=SERVER.lock().unwrap_or_else(|e|e.into_inner());if let Some(s)=g.as_mut(){s.timers.remove(&id);s.hurt.remove(&id);if s.timers.is_empty(){s.ambient_after=0;}}}
 pub fn queue_hurt(id:u32){let mut g=SERVER.lock().unwrap_or_else(|e|e.into_inner());g.get_or_insert_with(ServerState::default).hurt.insert(id);}
 fn nearby(host:&dyn Host,e:EntityRef)->bool{
@@ -69,20 +74,20 @@ pub fn tick(host:&mut dyn ServerHost,e:EntityRef){
    else {trigger=Some((IDLE,if r%5==0{7}else{0},0));}
  }
  drop(g);
- if let Some((k,st,face))=trigger{emit(host,e,t,k,st,face);}
+ if let Some((k,st,face))=trigger{emit(host,e,t,k,st,face,false);}
  else if BUBBLE.get_existing(host,Holder::Entity(id)).ok().flatten().is_some_and(|b|t>=b.end){let _=BUBBLE.remove(host,Holder::Entity(id));}
 }
-fn immediate(host:&mut dyn ServerHost,e:EntityRef,kind:i32,sticker:u8,force:bool){
+fn immediate(host:&mut dyn ServerHost,e:EntityRef,kind:i32,sticker:u8,force:bool,test:bool){
  let Some(t)=now(host,e)else{return};let id=e.id();
  let mut g=SERVER.lock().unwrap_or_else(|e|e.into_inner());let s=g.get_or_insert_with(ServerState::default);
  let a=s.timers.entry(id).or_insert_with(||timer(id,t));
  if !force&&t<a.until{return;}
  a.next=t+gap(id,a.seq);a.until=t+110;a.seq=a.seq.wrapping_add(1);s.hurt.remove(&id);drop(g);
- emit(host,e,t,kind,sticker,0);
+ emit(host,e,t,kind,sticker,0,test);
 }
-pub fn preview(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,IDLE,0,false);}
-pub fn tamed(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,TAMED,12,true);}
-pub fn death(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,DEATH,15,true);}
+pub fn preview(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,IDLE,0,false,true);}
+pub fn tamed(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,TAMED,12,true,false);}
+pub fn death(host:&mut dyn ServerHost,e:EntityRef){immediate(host,e,DEATH,15,true,false);}
 fn key(b:Bubble)->&'static str{match b.kind{IDLE=>"speech_idle",HURT=>"speech_hurt",DEATH=>"speech_death",TAMED=>"speech_tamed",_=>match b.face{1=>"speech_hello",2=>"speech_calm",3=>"speech_happy",_=>"speech_shy"}}}
 pub fn client_tick(host:&mut dyn ClientHost,seen:&HashSet<u32>){
  let mut active=HashMap::new();

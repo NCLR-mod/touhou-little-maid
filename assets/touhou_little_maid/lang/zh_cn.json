@@ -1286,5 +1286,17 @@
   "nclr.touhou_little_maid.fox_scroll_tip_pos": "坐标：[%s]",
   "item.touhou_little_maid.maid_bed": "女仆专用床",
   "item.touhou_little_maid.maid_beacon": "神社庭灯",
-  "nclr.touhou_little_maid.beacon_unavailable": "庭灯已不可用"
+  "nclr.touhou_little_maid.beacon_unavailable": "庭灯已不可用",
+  "nclr.touhou_little_maid.maid_config": "设置",
+  "nclr.touhou_little_maid.maid_config_title": "女仆个人设置",
+  "nclr.touhou_little_maid.maid_config_chat": "聊天气泡",
+  "nclr.touhou_little_maid.maid_config_on": "开启",
+  "nclr.touhou_little_maid.maid_config_off": "关闭",
+  "nclr.touhou_little_maid.maid_config_sound": "语音频率",
+  "nclr.touhou_little_maid.maid_config_pickup": "拾取类型",
+  "nclr.touhou_little_maid.maid_config_pickup_items": "物品",
+  "nclr.touhou_little_maid.maid_config_pickup_xp": "经验",
+  "nclr.touhou_little_maid.maid_config_pickup_all": "全部",
+  "nclr.touhou_little_maid.maid_config_saved": "设置保存于当前女仆",
+  "nclr.touhou_little_maid.maid_config_back": "返回"
 }
