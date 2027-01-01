@@ -110,6 +110,7 @@ struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="beg_anim_data.rs"] mod beg_data;
 #[path="gomoku_anim_data.rs"] mod gomoku_data;
 #[path="swing_anim_data.rs"] mod swing_data;
+#[path="swim_stand_anim_data.rs"] mod swim_stand_data;
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -225,6 +226,25 @@ fn mix(a:&mut Frame,b:&Frame,w:f32) {
     }
 }
 fn smooth(t:f32)->f32 {let t=t.clamp(0.,1.);t*t*(3.-2.*t)}
+// Actual native swimming pose and water contact are distinct in the upstream
+// AnimationRegister. In-water standing must not replay the horizontal crawl.
+fn water_clip(pose:Pose,in_water:bool)->Option<bool>{
+    if pose==Pose::Swimming{Some(false)}
+    else if in_water&&!matches!(pose,Pose::Dying|Pose::Sleeping|Pose::Sitting){Some(true)}
+    else{None}
+}
+fn swim_stand_frame(time:f32,ground_speed:f32,head_yaw:f32)->Frame{
+    let mut frame=evaluate_clip(&swim_stand_data::SWIM_STAND,time);
+    // Exact supported Molang expressions; ground_speed is measured horizontal
+    // blocks/sec from client positions, head_yaw is the native relative head angle.
+    let g=if ground_speed.is_finite(){ground_speed.max(0.)}else{0.};
+    let y=if head_yaw.is_finite(){head_yaw.clamp(-180.,180.)}else{0.};
+    let pitch=(50.*g).sqrt().min(30.);
+    // Rotation conversion [x,-y,-z] matches the original rig importer.
+    frame[swim_stand_data::ALL_BODY].rot=[pitch,0.5*y,-0.15*y];
+    frame[swim_stand_data::M_HEAD].rot=[-pitch,-0.5*y,0.];
+    frame
+}
 fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->Frame {
     let l=e.living;
     // The client's animation clock advances even for custom entities whose age is not replicated.
@@ -256,7 +276,10 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
         else{frame=evaluate(SIT,0.);frame[0].pos[1]-=0.45881516;}
     }
     else if pose==Pose::Sleeping {frame=evaluate(SLEEP,(age-pose_start)/20.);}
-    else if pose==Pose::Swimming || l.is_some_and(|s|s.is_in_water) {frame=evaluate(SWIM,age/20.);}
+    else if let Some(standing)=water_clip(pose,l.is_some_and(|s|s.is_in_water)) {
+        frame=if standing{swim_stand_frame(age/20.,ground_speed(e.id,e.partial),l.map_or(0.,|s|s.y_rot))}
+        else{evaluate(SWIM,age/20.)};
+    }
     else if pose==Pose::Crouching {frame=evaluate(SNEAK,age/20.);}
     else {
         let mut walk=evaluate(WALK,phase*CLIPS[WALK].length);
@@ -391,7 +414,7 @@ pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContex
 // NCLR stock standard library link.
 
 // Position sampling supplies locomotion when a custom entity has no vanilla limb animation.
-struct Motion {pos:[f64;3],phase:f32,previous_phase:f32,speed:f32,previous_speed:f32}
+struct Motion {pos:[f64;3],phase:f32,previous_phase:f32,speed:f32,previous_speed:f32,ground:f32,previous_ground:f32}
 static MOTION:Mutex<Option<std::collections::HashMap<u32,Motion>>>=Mutex::new(None);
 static GEAR:Mutex<Option<std::collections::HashMap<u32,[Option<ItemStack>;6]>>>=Mutex::new(None);
 pub(super) fn motion(id:u32,partial:f32)->Option<(f32,f32)> {
@@ -399,6 +422,15 @@ pub(super) fn motion(id:u32,partial:f32)->Option<(f32,f32)> {
     let v=m.as_ref()?.get(&id)?;
     let a=partial.clamp(0.,1.);
     Some((v.previous_speed+(v.speed-v.previous_speed)*a,v.previous_phase+(v.phase-v.previous_phase)*a))
+}
+fn measured_ground_speed(distance:f32)->f32{
+    if distance.is_finite()&&(0.0..=2.0).contains(&distance){distance*20.}else{0.}
+}
+fn ground_speed(id:u32,partial:f32)->f32{
+    let m=MOTION.lock().unwrap_or_else(|e|e.into_inner());
+    let Some(v)=m.as_ref().and_then(|m|m.get(&id))else{return 0.};
+    let a=if partial.is_finite(){partial.clamp(0.,1.)}else{0.};
+    v.previous_ground+(v.ground-v.previous_ground)*a
 }
 pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>) {
     let tick=CLIENT_TICK.fetch_add(1,Ordering::Relaxed).wrapping_add(1);
@@ -468,9 +500,11 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     for &id in seen {
         let Some(e)=host.entity(id)else{continue};
         if let Some(pos)=e.position(host) {
-            let v=m.entry(id).or_insert(Motion{pos,phase:0.,previous_phase:0.,speed:0.,previous_speed:0.});
+            let v=m.entry(id).or_insert(Motion{pos,phase:0.,previous_phase:0.,speed:0.,previous_speed:0.,ground:0.,previous_ground:0.});
             let distance=((pos[0]-v.pos[0]).powi(2)+(pos[2]-v.pos[2]).powi(2)).sqrt() as f32;
             v.previous_speed=v.speed;v.previous_phase=v.phase;
+            v.previous_ground=v.ground;v.ground=measured_ground_speed(distance);
+            if !distance.is_finite()||distance>2.{v.previous_ground=0.;}
             let target=if distance>2.{0.}else{(distance*4.).clamp(0.,1.)};
             v.speed+=(target-v.speed)*0.45;
             v.phase+=if distance>2.{0.}else{distance*2.8};
@@ -650,4 +684,36 @@ mod original_joy_tests {
  assert!((frame[rf].rot[0]-base[rf].rot[0]+122.5).abs()<0.001);
  for i in 0..N{if i!=ra&&i!=rf{assert_eq!(frame[i].rot,base[i].rot);} assert_eq!(frame[i].pos,base[i].pos);assert_eq!(frame[i].scale,base[i].scale);}
  for time in [0.,0.375,0.6,f32::NAN]{let mut v=base;layer_swing(&mut v,time);assert_eq!(v[ra].rot,base[ra].rot);assert_eq!(v[rf].rot,base[rf].rot);}
+}
+
+#[cfg(test)]
+mod swim_stand_tests{
+ use super::*;
+ #[test]fn native_water_pose_priority(){
+  assert_eq!(water_clip(Pose::Swimming,true),Some(false));
+  assert_eq!(water_clip(Pose::Swimming,false),Some(false));
+  assert_eq!(water_clip(Pose::Standing,true),Some(true));
+  assert_eq!(water_clip(Pose::Standing,false),None);
+  for pose in [Pose::Dying,Pose::Sleeping,Pose::Sitting]{assert_eq!(water_clip(pose,true),None);}
+ }
+ #[test]fn original_swim_stand_channels_and_expressions(){
+  assert_eq!(swim_stand_data::SWIM_STAND.tracks.iter().map(|t|t.keys.len()).sum::<usize>(),763);
+  let a=swim_stand_frame(0.,8.,40.);
+  assert_eq!(a[swim_stand_data::ALL_BODY].rot,[20.,20.,-6.]);
+  assert_eq!(a[swim_stand_data::M_HEAD].rot,[-20.,-20.,0.]);
+  let root=BONES.iter().position(|b|b.name=="Root").unwrap();
+  assert_eq!(a[root].pos,[0.,1.5/24.,0.]);
+  let b=swim_stand_frame(0.6667,0.,0.);
+  assert_eq!(b[root].pos,[0.;3]);
+  let c=swim_stand_frame(1.33333,8.,40.);
+  assert_eq!(c[root].pos,a[root].pos);
+  assert_eq!(swim_stand_frame(0.,100.,0.)[swim_stand_data::ALL_BODY].rot[0],30.);
+  assert_eq!(swim_stand_frame(0.,f32::NAN,f32::NAN)[swim_stand_data::ALL_BODY].rot,[0.;3]);
+ }
+ #[test]fn measured_horizontal_speed_ignores_teleport(){
+  assert_eq!(measured_ground_speed(0.25),5.);
+  assert_eq!(measured_ground_speed(0.),0.);
+  assert_eq!(measured_ground_speed(41.),0.);
+  assert_eq!(measured_ground_speed(f32::NAN),0.);
+ }
 }
