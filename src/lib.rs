@@ -449,11 +449,11 @@ impl Hooks for MaidPort {
         altar::reset_display();
     }
 
-    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();}
+    fn client_level_unload(&self,_:&mut dyn ClientHost,_:&mut ClientLevelUnloadEvent<'_>){fox_scroll_ui::reset_client();maid_beacon_ui::reset_client();gift_box::reset_client();rig::clear_beg_client();}
     fn player_logged_out(&self,_:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){fox_scroll_ui::forget_player(event.player);maid_beacon_ui::forget_player(event.player);}
-    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_about_to_start(&self,_:&mut dyn ServerHost,_:&mut ServerAboutToStartEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();maid_follow::reset_beg();}
     fn server_stopping(&self,h:&mut dyn ServerHost,_:&mut ServerStoppingEvent){fox_scroll::flush(h);scarecrow::flush(h);maid_joy::flush(h);maid_animals::stop_all_breath(h);maid_animals::stop_all_heal_meals(h);}
-    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();}
+    fn server_stopped(&self,_:&mut dyn ServerHost,_:&mut ServerStoppedEvent){maid_experience_death::reset();fox_scroll::reset();maid_board::clear_jobs();physical_gomoku::reset();physical_picnic::reset();maid_bed::reset();maid_beacon::reset();maid_beacon_ui::reset_server();maid_joy::reset();maid_pickup::reset();maid_snack::reset();maid_panic::reset();scarecrow::reset();melee::reset();ranged_ai::reset();range::reset();rockets::reset();tridents::reset();fishing::reset();fairy::reset();gift_box::reset();extinguishing::reset();maid_animals::reset_breath();maid_animals::reset_heal_meals();maid_follow::reset_beg();}
     fn block_changed(&self,l:&dyn LevelHost,e:&mut BlockChangedEvent){scarecrow::changed(l,e);maid_joy::changed(l,e);}
     fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
         extinguishing::maintain();
@@ -632,7 +632,7 @@ impl Hooks for MaidPort {
             && let Some(entity) = host.entity(id)
             && let Some(mob) = host.mob(entity)
         {
-            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());maid_animals::forget_heal_meal(host,entity.id());rig::home_food_pose(host,entity,0);ranged_ai::join(host,entity);
+            melee::forget(entity.id());maid_animals::cancel_breath(host,entity.id());maid_animals::forget_heal_meal(host,entity.id());rig::home_food_pose(host,entity,0);maid_follow::forget_beg(entity.id());rig::beg_pose(host,entity,false);ranged_ai::join(host,entity);
             mob.set_persistence_required(host);
             let _=mob.set_can_pick_up_loot(host,false);
             // Avoid inherited villager brain, trader potion/avoid/panic/trade goals.
@@ -760,8 +760,8 @@ impl Hooks for MaidPort {
             }
         }
         for entity in entities.iter().copied() {
-            if host.entity(entity.id())!=Some(entity) { maid_joy::forget(entity.id());maid_pickup::forget(entity.id());maid_snack::forget(entity.id());melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
-            if host.living(entity).and_then(|l|l.alive(host))!=Some(true){continue;}
+            if host.entity(entity.id())!=Some(entity) { maid_follow::forget_beg(entity.id());maid_joy::forget(entity.id());maid_pickup::forget(entity.id());maid_snack::forget(entity.id());melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
+            if host.living(entity).and_then(|l|l.alive(host))!=Some(true){maid_follow::cancel_beg(host,entity);continue;}
             maid_oven::tick(host,event.level,entity.id(),10);
             maid_tank::tick(host,event.level,entity);
             maid_inventory::favor_tick(host,entity);
@@ -801,7 +801,7 @@ impl Hooks for MaidPort {
                     let _=entity.set_custom_name(host,Some(Text::translate(MAID_NAME,vec![])));
                 }
             }
-            let Some(mob)=host.mob(entity) else{continue;};
+            let Some(mob)=host.mob(entity) else{maid_follow::cancel_beg(host,entity);continue;};
             let wait=waiting(host,entity.id());let fish=maid_inventory::work_mode(host,entity.id())==22;
             let phase=maid_schedule::current(host,event.level,entity.id());
             if phase!=maid_schedule::Phase::Leisure{maid_joy::stop(host,entity);}
@@ -815,13 +815,13 @@ impl Hooks for MaidPort {
             };
             // Keep physics enabled during hurt and while waiting. Navigation can
             // stop without suspending gravity or knockback simulation.
-            if stationary||hurt_hold{maid_joy::stop(host,entity);maid_pickup::forget(entity.id());maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
+            if stationary||hurt_hold{maid_joy::stop(host,entity);maid_pickup::forget(entity.id());maid_panic::forget(entity.id());maid_follow::cancel_beg(host,entity);maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host);if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}continue;}
             if mob.no_ai(host)==Some(true){mob.set_no_ai(host,false);}
             let Some(owner)=owner_id(host,entity.id()) else{maid_panic::stop(host,entity);maid_follow::stop_beg(host,entity);ranged_ai::cancel(host,entity);continue;};
-            if active.values().any(|m|m.entity==entity) {maid_joy::stop(host,entity);maid_pickup::forget(entity.id());maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
+            if active.values().any(|m|m.entity==entity) {maid_joy::stop(host,entity);maid_pickup::forget(entity.id());maid_panic::forget(entity.id());maid_follow::cancel_beg(host,entity);maid_follow::forget(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_schedule::wake(host,entity);mob.stop(host); continue; }
             if maid_animals::breath_active(entity.id())||maid_animals::start_breath(host,event.level,entity,owner){
                 maid_joy::stop(host,entity);
-                maid_panic::forget(entity.id());maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_follow::forget(entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
+                maid_panic::forget(entity.id());maid_follow::cancel_beg(host,entity);melee::cancel(entity.id());ranged_ai::cancel(host,entity);maid_follow::forget(entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             let mut work=maid_inventory::work_mode(host,entity.id());
             let have=maid_inventory::favor_level(maid_inventory::favor(host,entity.id()));
@@ -841,7 +841,7 @@ impl Hooks for MaidPort {
             }
             if !maid_animals::home_meal_active(entity.id())&&(maid_animals::heal_meal_active(entity.id())||maid_animals::start_heal_meal(host,event.level,entity,owner)){
                 maid_joy::stop(host,entity);
-                maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);
+                maid_follow::cancel_beg(host,entity);melee::cancel(entity.id());ranged_ai::cancel(host,entity);
                 fishing::leave(host,entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             // Explicit battle orders take precedence over a sleeping/leisure shift
@@ -849,15 +849,15 @@ impl Hooks for MaidPort {
             let ranged=(4..=7).contains(&work);
             if ranged||(!maid_inventory::attacking(host,entity.id())&&work!=23){melee::cancel(entity.id());}
             if matches!(work,4|5|7){
-                if range::ready(host,entity,work)&&ranged_ai::engage(host,event.level,entity,owner,work){maid_joy::interrupt(host,entity);maid_follow::forget_beg(entity.id());maid_schedule::wake(host,entity);continue;}
+                if range::ready(host,entity,work)&&ranged_ai::engage(host,event.level,entity,owner,work){maid_joy::interrupt(host,entity);maid_follow::cancel_beg(host,entity);maid_schedule::wake(host,entity);continue;}
                 ranged_ai::cancel(host,entity);
             }else{
                 ranged_ai::cancel(host,entity);
                 if (if ranged{range::ready(host,entity,work)}else{work==23||maid_inventory::attacking(host,entity.id())}) &&
-                    combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_joy::interrupt(host,entity);maid_follow::forget_beg(entity.id());maid_schedule::wake(host,entity);continue;}
+                    combat_task(host,event.level,entity,owner,work,if work==6{self.magic.get().copied()}else{self.trail.get().copied()},self.sweep.get().copied()){maid_joy::interrupt(host,entity);maid_follow::cancel_beg(host,entity);maid_schedule::wake(host,entity);continue;}
             }
             if phase==maid_schedule::Phase::Work&&maid_animals::start_work_meal(host,event.level,entity,owner){
-                maid_follow::forget_beg(entity.id());melee::cancel(entity.id());ranged_ai::cancel(host,entity);
+                maid_follow::cancel_beg(host,entity);melee::cancel(entity.id());ranged_ai::cancel(host,entity);
                 fishing::leave(host,entity.id());mob.stop(host);let _=mob.set_target(host,None);continue;
             }
             // Leisure is the source IDLE activity. Preserve rest and explicit
@@ -870,14 +870,14 @@ impl Hooks for MaidPort {
                     continue;
                 }
                 if maid_snack::tick(host,event.level,entity,owner,phase,restriction.or(anchor)){
-                    maid_follow::forget_beg(entity.id());continue;
+                    maid_follow::cancel_beg(host,entity);continue;
                 }
                 if maid_pickup::tick(host,event.level,entity,phase,restriction.or(anchor)){continue;}
             }else if phase==maid_schedule::Phase::Rest||work!=0{maid_follow::stop_beg(host,entity);}
             if phase==maid_schedule::Phase::Rest{maid_pickup::forget(entity.id());maid_snack::interrupt(entity.id());}
-            if maid_schedule::tick(host,event.level,entity){maid_follow::forget_beg(entity.id());maid_follow::forget(entity.id());continue;}
+            if maid_schedule::tick(host,event.level,entity){maid_follow::cancel_beg(host,entity);maid_follow::forget(entity.id());continue;}
             let home=maid_inventory::home(host,entity).or_else(||maid_schedule::work_center(host,event.level,entity));
-            if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){maid_follow::forget_beg(entity.id());mob.move_to(host,center,0.6);continue;}}
+            if let Some(center)=home{if entity.position(host).is_some_and(|p|!maid_inventory::home_allows(home,p)){maid_follow::cancel_beg(host,entity);mob.move_to(host,center,0.6);continue;}}
 
             // Follow-owner is a core behavior, ahead of acquisition of a new work target.
             // An existing explicit home (even in another dimension) must not follow.
@@ -885,7 +885,7 @@ impl Hooks for MaidPort {
                 && maid_inventory::HOME.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()))
                 && maid_items::SCHEDULE.get_existing(host,Holder::Entity(entity.id())).is_ok_and(|v|v.is_none_or(|d|d.is_empty()));
             if follow_allowed && (maid_follow::vehicle_tick(host,event.level,entity,owner)||maid_follow::tick(host,event.level,entity,owner)){
-                maid_follow::forget_beg(entity.id());
+                maid_follow::cancel_beg(host,entity);
                 self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());
                 continue;
@@ -901,7 +901,7 @@ impl Hooks for MaidPort {
             let busy=self.work_targets.lock().unwrap_or_else(|e|e.into_inner()).contains_key(&entity.id())
                 ||self.animal_targets.lock().unwrap_or_else(|e|e.into_inner()).contains_key(&entity.id());
             if !busy && phase==maid_schedule::Phase::Work && maid_snack::tick(host,event.level,entity,owner,phase,home){
-                maid_follow::forget_beg(entity.id());continue;
+                maid_follow::cancel_beg(host,entity);continue;
             }
             // 新增工作模式：烹饪（烤 + 合成）与酿造药水。
             if work==24 {maid_cook::tick(host,event.level,entity.id(),10);}

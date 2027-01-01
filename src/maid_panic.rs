@@ -47,7 +47,7 @@ pub fn tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,work:usize,attack:bool,
  let Some((threat,pos,_))=nearest else{stop(h,e);return false};
  let prior=old(e.id()).filter(|f|f.maid==uuid&&f.threat==threat);
  maid_schedule::wake(h,e);
- maid_follow::forget_beg(e.id());maid_follow::forget(e.id());maid_follow::forget_ride(e.id());
+ maid_follow::cancel_beg(h,e);maid_follow::forget(e.id());maid_follow::forget_ride(e.id());
  let _=m.set_target(h,None);
  if let Some(to)=prior.and_then(|f|f.goal){
   if away(at,pos,to)&&inv::home_allows(restriction,to)&&m.is_done(h)==Some(false)&&m.navigation_speed(h).is_some_and(|s|(s-SPEED).abs()<0.0001){return true}

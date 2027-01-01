@@ -41,6 +41,26 @@ fn home_use(id:u32,partial:f32)->Option<(i32,f32)>{
  let age=CLIENT_TICK.load(Ordering::Relaxed).wrapping_sub(start);
  (age<=200).then_some((mode,(age as f32+partial.clamp(0.,1.))/20.))
 }
+// A synchronized UUID, not an ID-only visual flag. It is cleared on
+// join and task interruption, and never copied on death.
+static BEG_POSE:AttachmentType<String>=AttachmentType{
+ namespace:"touhou_little_maid",name:"beg_animation",default:String::new,copy_on_death:false,sync:true,
+ codec:Some(AttachmentCodec{encode:|v|Ok([("maid".into(),Tag::String(v.as_str().into()))].into()),
+ decode:|d|super::maid_items::str_tag(d,"maid").filter(|v|v.is_empty()||v.parse::<u128>().is_ok_and(|n|n!=0)).ok_or(AttachmentError::Decode)})
+};
+pub fn beg_pose(h:&mut dyn ServerHost,e:EntityRef,on:bool){
+ let value=if on{let Some(uuid)=e.uuid(h).filter(|&u|u!=0)else{return};uuid.to_string()}else{String::new()};
+ let holder=Holder::Entity(e.id());
+ if BEG_POSE.get_existing(h,holder).ok().flatten().unwrap_or_default()!=value{let _=BEG_POSE.set(h,holder,value);}
+}
+static BEG_VISUAL:Mutex<Option<std::collections::HashMap<u32,(u128,u32)>>>=Mutex::new(None);
+fn beg_visual_matches(value:&str,uuid:u128)->bool{uuid!=0&&value.parse::<u128>().ok()==Some(uuid)}
+fn beg_time(id:u32,partial:f32)->Option<f32>{
+ let map=BEG_VISUAL.lock().unwrap_or_else(|e|e.into_inner());
+ let &(_,start)=map.as_ref()?.get(&id)?;
+ Some((CLIENT_TICK.load(Ordering::Relaxed).wrapping_sub(start)%10) as f32/20.+partial.clamp(0.,1.)/20.)
+}
+pub fn clear_beg_client(){BEG_VISUAL.lock().unwrap_or_else(|e|e.into_inner()).take();}
 static CLIENT_TICK:AtomicU32=AtomicU32::new(0);
 static ATTACKS:Mutex<Option<std::collections::HashMap<u32,(i32,u32)>>>=Mutex::new(None);
 pub fn attack(host:&mut dyn ServerHost,e:EntityRef){
@@ -67,6 +87,7 @@ struct Clip { length:f32,looping:bool,tracks:&'static [Track] }
 struct SineTrack {bone:usize,axis:usize,phase:f32,rate:f32,amplitude:f32}
 #[path="joy_anim_data.rs"] mod joy_data;
 #[path="home_meal_anim_data.rs"] mod home_meal_data;
+#[path="beg_anim_data.rs"] mod beg_data;
 static JOY:Mutex<Option<std::collections::HashMap<u32,JoyVisual>>>=Mutex::new(None);
 fn joy_visual(id:u32)->Option<JoyVisual>{JOY.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|m|m.get(&id).copied())}
 
@@ -88,6 +109,7 @@ pub fn refresh(host:&dyn ClientHost) {
     HISTORY.lock().unwrap_or_else(|e|e.into_inner()).take();
     JOY.lock().unwrap_or_else(|e|e.into_inner()).take();
     HOME_USES.lock().unwrap_or_else(|e|e.into_inner()).take();
+    clear_beg_client();
 }
 pub fn ready()->bool{ MODELS.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
 pub fn prune(seen:&std::collections::HashSet<u32>) {
@@ -145,6 +167,12 @@ fn layer_home_use(frame:&mut Frame,mode:i32,time:f32){
         match track.channel{0=>frame[i].pos=layer[i].pos,1=>frame[i].rot=layer[i].rot,2=>frame[i].scale=layer[i].scale,_=>{}}
     }
 }
+fn layer_beg(frame:&mut Frame,time:f32){
+    let layer=evaluate_clip(&beg_data::BEG,time);
+    // The misc clip owns only its authored rotation tracks. Locomotion,
+    // root position and AllHead native target look stay independent.
+    for track in beg_data::BEG.tracks{frame[track.bone].rot=layer[track.bone].rot;}
+}
 fn mix(a:&mut Frame,b:&Frame,w:f32) {
     let w=w.clamp(0.,1.);
     for (a,b) in a.iter_mut().zip(b) {
@@ -193,6 +221,9 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>)->F
     }
     if death<=0.&&pose==Pose::Sitting&&joy.is_some_and(|v|v.kind==Joy::Picnic){
         if let Some((mode,t))=home_use(e.id,e.partial){layer_home_use(&mut frame,mode,t);}
+    }
+    if death<=0.&&pose==Pose::Standing&&!l.is_some_and(|s|s.is_in_water)&&aim_pose(e.id).is_none()&&attack_weight(e.id,e.partial)<=0. {
+        if let Some(t)=beg_time(e.id,e.partial){layer_beg(&mut frame,t);}
     }
     let hurt_time=(age-hurt)/20.;
     if death<=0. && pose!=Pose::Sitting && pose!=Pose::Sleeping && (0.0..0.5).contains(&hurt_time) {
@@ -347,6 +378,23 @@ pub fn client_tick(host:&mut dyn ClientHost,seen:&std::collections::HashSet<u32>
     }
     }
     {let mut aim=AIM.lock().unwrap_or_else(|e|e.into_inner());let aim=aim.get_or_insert_with(std::collections::HashMap::new);aim.retain(|id,_|seen.contains(id));for &id in seen{let v=AIM_POSE.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0);let (mode,phase)=((v>>8)as u8,v as u8);if matches!(mode,4|5|7)&&(1..=10).contains(&phase){aim.insert(id,(mode,phase));}else{aim.remove(&id);}}}
+    {
+      let mut visual=BEG_VISUAL.lock().unwrap_or_else(|e|e.into_inner());
+      let visual=visual.get_or_insert_with(std::collections::HashMap::new);
+      visual.retain(|id,_|seen.contains(id));
+      for &id in seen{
+        let selected=(||{
+          let e=host.entity(id)?;
+          let uuid=e.known_uuid(host)?;
+          if e.is_passenger(host)!=Some(false){return None}
+          let v=BEG_POSE.get_existing(host,Holder::Entity(id)).ok().flatten()?;
+          beg_visual_matches(&v,uuid).then_some(uuid)
+        })();
+        if let Some(uuid)=selected{
+          if visual.get(&id).is_none_or(|(old,_)|*old!=uuid){visual.insert(id,(uuid,tick));}
+        }else{visual.remove(&id);}
+      }
+    }
     // Resolve the *actual native vehicle* on the client each tick. A stale
     // attachment on the maid, another vehicle, or missing seat cannot choose a Joy pose.
     let joys=seen.iter().filter_map(|&id|host.entity(id).and_then(|e|super::maid_joy::visual(host,e)).map(|v|(id,v))).collect();
@@ -492,4 +540,26 @@ mod original_joy_tests {
  assert_ne!(main[idx("RightForeArm")].rot,base[idx("RightForeArm")].rot);
  assert_ne!(off[idx("LeftForeArm")].rot,base[idx("LeftForeArm")].rot);
  assert_ne!(drink[idx("RightArm")].rot,main[idx("RightArm")].rot);
+}
+
+#[test]fn original_winefox_beg_layers_exact_tail_and_preserves_walk(){
+ let idx=|name|BONES.iter().position(|b|b.name==name).unwrap();
+ assert_eq!(beg_data::BEG.tracks.len(),12);
+ assert_eq!(beg_data::BEG.tracks.iter().map(|t|t.keys.len()).sum::<usize>(),96);
+ let base=evaluate(WALK,0.18);
+ let mut a=base;layer_beg(&mut a,0.);
+ let mut mid=base;layer_beg(&mut mid,0.25);
+ let mut end=base;layer_beg(&mut end,0.5);
+ assert_eq!(a[idx("Tail")].rot,[0.,30.,0.]);
+ assert_eq!(mid[idx("Tail")].rot,[0.,-30.,0.]);
+ assert_eq!(end[idx("Tail")].rot,a[idx("Tail")].rot);
+ assert_eq!(a[idx("Head")].rot,[0.,0.,15.]);
+ assert!((a[idx("LeftForeArm")].rot[0]+135.10922).abs()<0.001);
+ for name in ["LeftLeg","RightLeg","AllHead","AllBody"]{
+    let i=idx(name);assert_eq!(a[i].rot,base[i].rot);assert_eq!(a[i].pos,base[i].pos);
+ }
+}
+#[test]fn begging_visual_requires_current_uuid(){
+ assert!(beg_visual_matches("42",42));
+ for (s,u) in [("42",43),("0",0),("",42),("abc",42)]{assert!(!beg_visual_matches(s,u));}
 }

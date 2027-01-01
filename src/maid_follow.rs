@@ -196,8 +196,16 @@ static BEG:Mutex<Option<HashMap<u32,(u128,u128)>>>=Mutex::new(None);
 pub fn forget_beg(id:u32){
  if let Some(m)=BEG.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){m.remove(&id);}
 }
+pub fn reset_beg(){BEG.lock().unwrap_or_else(|e|e.into_inner()).take();}
+// Other AI tasks own navigation after interruption; clear only our visual
+// and bookkeeping, unlike stop_beg which stops the former walk.
+pub fn cancel_beg(h:&mut dyn ServerHost,e:EntityRef){
+ let old=BEG.lock().unwrap_or_else(|e|e.into_inner()).as_mut().and_then(|m|m.remove(&e.id()));
+ if old.is_some(){super::rig::beg_pose(h,e,false);}
+}
 pub fn stop_beg(h:&mut dyn ServerHost,e:EntityRef){
  let old=BEG.lock().unwrap_or_else(|e|e.into_inner()).as_mut().and_then(|m|m.remove(&e.id()));
+ if old.is_some(){super::rig::beg_pose(h,e,false);}
  if old.is_some_and(|(maid,_)|e.uuid(h)==Some(maid)){if let Some(m)=h.mob(e){m.stop(h);}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -229,6 +237,7 @@ pub fn beg_tick(h:&mut dyn ServerHost,l:LevelRef,e:EntityRef,owner:u128,home:Opt
  let Some((mob,maid,to,eyes,action))=candidate else{stop_beg(h,e);return false};
  {let mut g=BEG.lock().unwrap_or_else(|e|e.into_inner());let m=g.get_or_insert_with(HashMap::new);if m.len()>=256&&!m.contains_key(&e.id()){return false}m.insert(e.id(),(maid,owner));}
  forget(e.id());
+ super::rig::beg_pose(h,e,true);
  let _=mob.look_at(h,eyes);
  match action{BegAction::Walk=>{let _=mob.move_to(h,to,0.6);},BegAction::Look=>{mob.stop(h);},BegAction::None=>{}}
  true
