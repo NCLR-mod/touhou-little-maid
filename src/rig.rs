@@ -452,7 +452,7 @@ fn compute(e:&EntityRenderState,wait:bool,clock:f32,motion:Option<(f32,f32)>,gea
     if swing_layer{if let Some(t)=swing_time{layer_swing(&mut frame,t);}}
     frame
 }
-fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;6],id:u32,draw:&mut dyn BlockEntityDrawContext)->Result<(),ModelError>{
+fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;6],id:u32,pack:Option<ModelRef>,draw:&mut dyn BlockEntityDrawContext)->Result<(),ModelError>{
     let b=&BONES[i];let j=frame[i];
     if j.scale.iter().any(|x|x.abs()<0.00001){return Ok(());}
     draw.push();
@@ -466,6 +466,7 @@ fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;
     let mut result=if b.mesh>=0{draw.model(models[b.mesh as usize],0xFFFFFFFF)}else{Ok(())};
     if result.is_ok() {
         armor(b.name,id,draw);
+        if b.name=="UpperBody"{if let Some(model)=pack{super::maid_backpack_render::draw(model,draw);}}
         let held=match b.name {
             "RightHand"=>gear[4].as_ref().map(|s|(s,ItemDisplayContext::ThirdPersonRightHand)),
             "LeftHand"=>gear[5].as_ref().map(|s|(s,ItemDisplayContext::ThirdPersonLeftHand)),
@@ -484,7 +485,7 @@ fn render_node(i:usize,frame:&Frame,models:&[ModelRef],gear:&[Option<ItemStack>;
         }
     }
     let mut child=i+1;
-    while child<b.end && result.is_ok(){result=render_node(child,frame,models,gear,id,draw);child=BONES[child].end;}
+    while child<b.end && result.is_ok(){result=render_node(child,frame,models,gear,id,pack,draw);child=BONES[child].end;}
     draw.pop();result
 }
 pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContext)->Option<Result<(),ModelError>> {
@@ -497,7 +498,7 @@ pub fn render(e:&EntityRenderState,wait:bool,draw:&mut dyn BlockEntityDrawContex
     let body=e.living.map_or(e.yaw,|s|s.body_rot);
     draw.translate([0.,0.001,0.]);
     draw.rotate_about([0.,1.,0.],-body,[0.;3]);
-    Some(render_node(0,&pose,&handles,&gear,e.id,draw))
+    Some(render_node(0,&pose,&handles,&gear,e.id,super::maid_backpack_render::model(e),draw))
 }
 // NCLR stock standard library link.
 

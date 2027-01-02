@@ -1,0 +1,9 @@
+{
+  "loader": "neoforge:obj",
+  "model": "touhou_little_maid:models/backpack/small_backpack.obj",
+  "flip_v": true,
+  "shade_quads": false,
+  "textures": {
+    "pack": "touhou_little_maid:entity/backpack/small_backpack"
+  }
+}

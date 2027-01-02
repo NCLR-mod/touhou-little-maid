@@ -67,9 +67,9 @@ impl BagStorage{
   RAW_BAG.get_existing(h,holder)?.map(|d|decode_bag(h,&d)).transpose()
  }
  pub fn set(&self,h:&mut dyn ServerHost,holder:Holder,data:StackList<ItemResource>)->Result<(),AttachmentError>{
-  let saved=encode_bag(h,&data)?;RAW_BAG.set(h,holder,saved)
+  let saved=encode_bag(h,&data)?;RAW_BAG.set(h,holder,saved)?;super::maid_backpack_render::equipped(h,holder,peek(&data,PACK_INDEX).as_ref());Ok(())
  }
- pub fn remove(&self,h:&mut dyn ServerHost,holder:Holder)->Result<(),AttachmentError>{RAW_BAG.remove(h,holder).map(|_|())}
+ pub fn remove(&self,h:&mut dyn ServerHost,holder:Holder)->Result<(),AttachmentError>{RAW_BAG.remove(h,holder)?;super::maid_backpack_render::equipped(h,holder,None);Ok(())}
 }
 
 pub static STAND:AttachmentType<bool>=AttachmentType{namespace:"touhou_little_maid",name:"standing",default:||false,codec:Some(AttachmentCodec{encode:|v|Ok([("standing".into(),Tag::Byte(i8::from(*v)))].into()),decode:|d|match d.get(&"standing".into()){Some(Tag::Byte(v))=>Ok(*v!=0),_=>Err(AttachmentError::Decode)}}),copy_on_death:false,sync:false};
@@ -178,6 +178,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   if view==3 {data.insert("water".into(),Tag::Int(super::maid_tank::water(host,id)));data.insert("cap".into(),Tag::Int(super::maid_tank::CAP));}
   let config=super::maid_subconfig::read(host,id).unwrap_or_default();
   data.insert("chat_bubble".into(),Tag::Int(i32::from(config.chat)));
+  data.insert("show_backpack".into(),Tag::Int(i32::from(config.backpack)));
   data.insert("sound_frequency".into(),Tag::Int(i32::from(config.sound)*10));
   let _=s.set_components([("minecraft:custom_data".into(),Tag::Compound(data))].into());
  }
