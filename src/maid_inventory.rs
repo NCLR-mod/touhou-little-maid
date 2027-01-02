@@ -423,7 +423,7 @@ fn accepts(host:&dyn Host,slot:&Slot,stack:&ItemStack)->bool{
  stack.count()<=max
 }
 fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
- index!=BACKPACK || (!(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some)) && !(super::maid_craft::GRID..super::maid_craft::OUT).any(|i|data.get(i).is_some_and(Option::is_some)))
+ index!=BACKPACK || (!(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some)) && !data.iter().enumerate().any(|(i,v)|i>=200&&v.is_some()))
 }
 /// Click-to-select and click-to-place. All actual item movement happens on the server.
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
@@ -446,6 +446,12 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,e:EntityRef,page:usize,
  let Some(src)=resolve(from)else{return None};
  let a=read(host,&data,&src);
  let Some(ref stack)=a else{return None};
+ // A direct menu swap cannot run furnace/tank takeoff or load a stored
+ // tank payload. Use the authoritative right-click/shears exchange instead.
+ if (from==BACKPACK||index==BACKPACK)&&[a.as_ref(),b.as_ref()].into_iter().flatten().any(|s|matches!(device_kind_id(&s.item().id(host)),2|3)){
+  if let Some(p)=host.player(uuid){let _=p.action_bar(host,Text::literal("手持背包或剪刀右键女仆以更换设备背包"));}
+  return Some(from)
+ }
  if !may_remove(&data,from)||!may_remove(&data,index){return Some(from)}
  // Same-item deposits stack up to the destination limit; a right click
  // transfers one item. A different item swaps only when BOTH slots accept it.
@@ -680,12 +686,8 @@ pub fn deposit_held(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bo
  let _=p.action_bar(h,Text::literal(if result.is_ok(){format!("已存入女仆背包 {moved} 个物品")}else{"存入失败，物品未扣除".into()}));
  if result.is_err(){super::log::slog(h,"maid held deposit transaction refused");}true
 }
-// Ordinary backpack interaction from HandleBackpackEvent / IMaidBackpack.
-// Device backpacks retain their separate stateful takeoff path until their
-// original data transfer is implemented. Never erase an existing device.
-fn ordinary_pack(h:&dyn Host,s:&ItemStack)->bool{
- matches!(s.item().id(h).as_str(),"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big")
-}
+// Original HandleBackpackEvent exchange, with each device's takeoff
+// state handled in the same server transaction as inventory changes.
 #[derive(Default)]
 struct PackDelay{maid:std::collections::HashMap<u128,u8>,player:std::collections::HashMap<(u128,bool),u8>}
 impl PackDelay{
@@ -701,15 +703,39 @@ pub fn reset_pack_delay(){*PACK_DELAY.lock().unwrap_or_else(|e|e.into_inner())=P
 // The source drops excess cells on a capacity decrease. In this port the
 // old pack + every excess cell must fit in the authoritative player inventory;
 // if not, refuse the entire exchange, leaving both inventories untouched.
-fn plan_pack_exchange(h:&dyn Host,data:&StackList<ItemResource>,incoming:Option<&ItemStack>,player:&[Option<ItemStack>])->Option<(StackList<ItemResource>,Vec<Option<ItemStack>>)>{
- if player.len()!=36{return None}
- let old=peek(data,PACK_INDEX)?;
- if old.count()!=1||!ordinary_pack(h,&old)||incoming.is_some_and(|s|!ordinary_pack(h,s)||s.item()==old.item()){return None}
- if data.iter().enumerate().any(|(i,v)|i>=200&&v.is_some()){return None}
- let cap=incoming.map_or(BASE_BAG,|s|storage_capacity(h,s));
- let mut next=data.clone();let mut slots=player.to_vec();
- let mut returns=vec![old];
- for i in (cap..MAX_BAG).map(bag_index){if let Some(stack)=peek(data,i){returns.push(stack);next[i]=None;}}
+fn plan_pack_exchange(h:&dyn Host,data:&StackList<ItemResource>,incoming:Option<&ItemStack>,player:&[Option<ItemStack>],water:i32)->Option<(StackList<ItemResource>,Vec<Option<ItemStack>>,i32)>{
+ use super::{maid_craft,maid_oven,maid_tank};
+ if player.len()!=36||!(0..=maid_tank::CAP).contains(&water){return None}
+ let old=peek(data,PACK_INDEX);
+ if old.as_ref().is_some_and(|s|s.count()!=1||capacity(h,s)==0)||incoming.is_some_and(|s|capacity(h,s)==0||old.as_ref().is_some_and(|o|o.item()==s.item()))||old.is_none()&&incoming.is_none(){return None}
+ let kind=old.as_ref().map_or(0,|s|device_kind_id(&s.item().id(h)));
+ let incoming_kind=incoming.map_or(0,|s|device_kind_id(&s.item().id(h)));
+ let mut next=data.clone();let mut slots=player.to_vec();let mut returns=Vec::new();
+ let mut next_water=water;
+ if let Some(old)=old{
+  if kind==3{
+   let saved=maid_tank::combined_water(maid_tank::payload(h,&old)?,water)?;
+   returns.push(maid_tank::with_payload(h,&old,Some(saved))?);next_water=0;
+  }else{returns.push(old);}
+ }
+ let incoming=if incoming_kind==3{
+  let s=incoming?;
+  next_water=maid_tank::combined_water(maid_tank::payload(h,s)?,next_water)?;
+  Some(maid_tank::with_payload(h,s,None)?)
+ }else{incoming.cloned()};
+ // A source crafting grid is refunded on close; legacy rows can still
+ // contain real ingredients. Furnace INPUT/FUEL/OUT are owned stacks.
+ // Any unknown or incompatible device slot is refused, never discarded.
+ for (i,_) in data.iter().enumerate().filter(|(i,v)|*i>=200&&v.is_some()){
+  let known=matches!(kind,1|2)&&(maid_craft::GRID..maid_craft::OUT).contains(&i)
+   ||kind==2&&matches!(i,maid_oven::INPUT|maid_oven::FUEL|maid_oven::OUT);
+  if !known{return None}
+  returns.push(peek(data,i)?);next[i]=None;
+ }
+ let cap=incoming.as_ref().map_or(BASE_BAG,|s|storage_capacity(h,s));
+ for i in (cap..MAX_BAG).map(bag_index){
+  if data.get(i).is_some_and(Option::is_some){returns.push(peek(data,i)?);next[i]=None;}
+ }
  for stack in returns{
   let resource=ItemResource::of(&stack);let limit=stack_limit(h,&stack);
   let counts:Vec<_>=slots.iter().map(|p|(match p{None=>Some(0),Some(p) if resource.matches(p)=>Some(p.count()),_=>None},limit)).collect();
@@ -719,8 +745,9 @@ fn plan_pack_exchange(h:&dyn Host,data:&StackList<ItemResource>,incoming:Option<
    slots[i]=Some(with_count(&stack,slots[i].as_ref().map_or(0,ItemStack::count).checked_add(n)?)?);
   }
  }
- next[PACK_INDEX]=incoming.map(|s|(ItemResource::of(s),1));
- Some((next,slots))
+ if next.len()<=PACK_INDEX{next.resize(PACK_INDEX+1,None)}
+ next[PACK_INDEX]=incoming.as_ref().map(|s|(ItemResource::of(s),1));
+ Some((next,slots,next_water))
 }
 pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
@@ -731,9 +758,7 @@ pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Han
  let old=peek(&data,PACK_INDEX);
  if shears&&old.is_none(){return false}
  if let Some(old)=old.as_ref(){
-  if !ordinary_pack(host,old)||(!shears&&!ordinary_pack(host,&stack)){
-   let _=player.action_bar(host,ui("pack_occupied"));return true
-  }
+  if capacity(host,old)==0{let _=player.action_bar(host,ui("pack_occupied"));return true}
   if !shears&&old.item()==stack.item(){return true}
  }
  let Some(uuid)=e.uuid(host).filter(|u|*u!=0)else{return true};
@@ -754,11 +779,20 @@ pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Han
    else if ItemPlace::Strict(Box::new(place.clone())).extract(h,tx,&resource,1)!=1||!same(&place.stack(h),&next_hand){return Err(())}
   }
   let incoming=(!shears).then_some(&stack);
-  let next=if old.is_some(){
-   let previous=refund_player_snapshot(h,who).ok_or(())?;
-   let (next,slots)=plan_pack_exchange(h,&data,incoming,&previous).ok_or(())?;
+  let old_kind=old.as_ref().map_or(0,|s|device_kind_id(&s.item().id(h)));
+  let incoming_kind=incoming.map_or(0,|s|device_kind_id(&s.item().id(h)));
+  let holder=Holder::Entity(e.id());
+  // Read raw water without clamping a failed or corrupt attachment. Only
+  // tank exchange modifies it; a legacy orphan amount is preserved otherwise.
+  let tank_change=old_kind==3||incoming_kind==3;
+  let saved=if tank_change{super::maid_tank::WATER.get_existing(h,holder).map_err(|_|())?}else{None};
+  let needs_returns=old.is_some()||data.iter().enumerate().any(|(i,v)|i>=200&&v.is_some())||(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some));
+  let previous=if needs_returns{refund_player_snapshot(h,who).ok_or(())?}else{vec![None;36]};
+  let (next,slots,next_water)=plan_pack_exchange(h,&data,incoming,&previous,saved.unwrap_or(0)).ok_or(())?;
+  {
    for (i,(old,new)) in previous.iter().zip(&slots).enumerate(){
     if same(old,new){continue}
+    if !needs_returns{return Err(())}
     let s=new.as_ref().ok_or(())?;let resource=ItemResource::of(s);
     if old.as_ref().is_some_and(|o|!resource.matches(o)){return Err(())}
     let add=s.count().checked_sub(old.as_ref().map_or(0,ItemStack::count)).ok_or(())?;
@@ -766,12 +800,15 @@ pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Han
     let dest=ItemPlace::Strict(Box::new(ItemPlace::PlayerSlot{player:who,slot:i as i32}));
     if dest.insert(h,tx,&resource,add)!=add||!same(&player_slot(h,who,i as i32),new){return Err(())}
    }
-   next
-  }else{
-   let mut next=data.clone();if next.len()<=PACK_INDEX{next.resize(PACK_INDEX+1,None)}
-   next[PACK_INDEX]=Some((resource.clone(),1));next
-  };
-  BAG.set(h,Holder::Entity(e.id()),next).map_err(|_|())?;
+  }
+  if tank_change{
+   if super::maid_tank::WATER.get_existing(h,holder).map_err(|_|())?!=saved{return Err(())}
+   super::maid_tank::WATER.set(h,holder,next_water).map_err(|_|())?;
+   if super::maid_tank::WATER.get_existing(h,holder).map_err(|_|())?!=Some(next_water){return Err(())}
+  }
+  if old_kind==2||incoming_kind==2{super::maid_oven::reset_device(h,e.id()).map_err(|_|())?;}
+  BAG.set(h,holder,next.clone()).map_err(|_|())?;
+  if !storage_unchanged(&storage(h,e.id()).map_err(|_|())?,&next){return Err(())}
   Ok::<(),()>(())
  });
  if result.is_ok(){
@@ -1956,7 +1993,7 @@ mod pack_exchange_tests{
  #[test]fn upgrade_preserves_all_old_bag_and_returns_pack(){
   let (h,[small,_,big,stone,_])=fixture();let mut d=bag(&small);
   d[20]=Some((ItemResource::of(&stone),5));d[BAUBLE_INDEX]=Some((ItemResource::of(&stone),1));
-  let (n,p)=plan_pack_exchange(&h,&d,Some(&big),&vec![None;36]).unwrap();
+  let (n,p,_)=plan_pack_exchange(&h,&d,Some(&big),&vec![None;36],0).unwrap();
   assert!(ItemResource::of(&big).matches(&peek(&n,PACK_INDEX).unwrap()));assert_eq!(peek(&n,20).unwrap().count(),5);assert_eq!(peek(&n,BAUBLE_INDEX).unwrap().count(),1);
   assert!(ItemResource::of(&small).matches(p[0].as_ref().unwrap()));
  }
@@ -1964,19 +2001,63 @@ mod pack_exchange_tests{
   let (h,[small,_,big,stone,_])=fixture();let mut d=bag(&big);
   d[20]=Some((ItemResource::of(&stone),2));d[21]=Some((ItemResource::of(&stone),4));d[108]=Some((ItemResource::of(&stone),5));
   let mut p=vec![None;36];p[4]=with_count(&stone,60);
-  let (n,p)=plan_pack_exchange(&h,&d,Some(&small),&p).unwrap();
+  let (n,p,_)=plan_pack_exchange(&h,&d,Some(&small),&p,0).unwrap();
   assert_eq!(peek(&n,20).unwrap().count(),2);assert!(n[21].is_none()&&n[108].is_none());
   assert_eq!(p[4].as_ref().unwrap().count(),64);assert_eq!(p[1].as_ref().unwrap().count(),5);
   assert!(ItemResource::of(&big).matches(p[0].as_ref().unwrap()));
  }
  #[test]fn shears_returns_pack_and_every_excess_or_refuses_without_loss(){
   let (h,[small,_,big,stone,tank])=fixture();let mut d=bag(&big);d[9]=Some((ItemResource::of(&stone),3));d[8]=Some((ItemResource::of(&stone),4));
-  let (n,p)=plan_pack_exchange(&h,&d,None,&vec![None;36]).unwrap();
+  let (n,p,_)=plan_pack_exchange(&h,&d,None,&vec![None;36],0).unwrap();
   assert!(n[PACK_INDEX].is_none()&&n[9].is_none());assert_eq!(peek(&n,8).unwrap().count(),4);assert_eq!(p[1].as_ref().unwrap().count(),3);
-  assert!(plan_pack_exchange(&h,&d,None,&vec![with_count(&stone,64);36]).is_none());assert_eq!(peek(&d,9).unwrap().count(),3);
-  assert!(plan_pack_exchange(&h,&bag(&tank),Some(&small),&vec![None;36]).is_none());
-  assert!(plan_pack_exchange(&h,&d,Some(&big),&vec![None;36]).is_none());
-  d.resize(201,None);d[200]=Some((ItemResource::of(&stone),1));assert!(plan_pack_exchange(&h,&d,None,&vec![None;36]).is_none());
+  assert!(plan_pack_exchange(&h,&d,None,&vec![with_count(&stone,64);36],0).is_none());assert_eq!(peek(&d,9).unwrap().count(),3);
+  let (_,p,w)=plan_pack_exchange(&h,&bag(&tank),Some(&small),&vec![None;36],6000).unwrap();assert_eq!(w,0);assert_eq!(super::super::maid_tank::payload(&h,p[0].as_ref().unwrap()),Some(6000));
+  assert!(plan_pack_exchange(&h,&d,Some(&big),&vec![None;36],0).is_none());
+  d.resize(201,None);d[200]=Some((ItemResource::of(&stone),1));assert!(plan_pack_exchange(&h,&d,None,&vec![None;36],0).is_none());
+ }
+ #[test]fn craft_ender_and_furnace_exchange_preserves_owner_and_device_items(){
+  let mut h=mod_api::testing::FakeHost::new();
+  let ids=["touhou_little_maid:maid_backpack_small","minecraft:stone","touhou_little_maid:crafting_table_backpack","touhou_little_maid:furnace_backpack","touhou_little_maid:ender_chest_backpack"].map(|s|Identifier::parse_namespaced(s).unwrap());
+  h.registries.resolve_items(ids.clone()).unwrap();
+  let [small,stone,craft,oven,ender]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+  let mut d=bag(&craft);d.resize(213,None);d[super::super::maid_craft::GRID]=Some((ItemResource::of(&stone),6));d[26]=Some((ItemResource::of(&stone),4));
+  let (next,p,w)=plan_pack_exchange(&h,&d,Some(&oven),&vec![None;36],0).unwrap();
+  assert_eq!(w,0);assert_eq!(peek(&next,26).unwrap().count(),4);assert!(next[200].is_none());assert!(ItemResource::of(&craft).matches(p[0].as_ref().unwrap()));assert_eq!(p[1].as_ref().unwrap().count(),6);
+  let mut d=next;for (i,n) in [(210,4),(211,5),(212,6)]{d[i]=Some((ItemResource::of(&stone),n));}
+  let (next,p,_)=plan_pack_exchange(&h,&d,Some(&ender),&vec![None;36],0).unwrap();
+  assert!(next[210..=212].iter().all(Option::is_none));assert!(next[26].is_none());assert_eq!(p[1].as_ref().unwrap().count(),19);
+  assert_eq!(local_capacity(&h,&next),BASE_BAG);assert_eq!(capacity(&h,&ender),36);
+  assert!(plan_pack_exchange(&h,&d,Some(&small),&vec![with_count(&stone,64);36],0).is_none());
+  d.resize(223,None);d[220]=Some((ItemResource::of(&stone),1));assert!(plan_pack_exchange(&h,&d,Some(&small),&vec![None;36],0).is_none());
+ }
+ #[test]fn tank_item_roundtrip_conserves_fluid_and_non_tank_components(){
+  use super::super::maid_tank as tank_api;
+  let (h,[small,_,_,_,mut tank])=fixture();
+  let custom:Compound=[("unrelated".into(),Tag::Int(99))].into();let patch:Compound=[("minecraft:custom_data".into(),Tag::Compound(custom)),("minecraft:damage".into(),Tag::Int(7))].into();
+  tank.set_components(patch).unwrap();
+  let filled=tank_api::with_payload(&h,&tank,Some(7500)).unwrap();
+  let (next,p,w)=plan_pack_exchange(&h,&bag(&small),Some(&filled),&vec![None;36],0).unwrap();
+  assert_eq!(w,7500);assert!(ItemResource::of(&small).matches(p[0].as_ref().unwrap()));
+  let equipped=peek(&next,PACK_INDEX).unwrap();assert_eq!(tank_api::payload(&h,&equipped),Some(0));
+  assert_eq!(status_data(&h,&equipped,"unrelated"),Some(99));assert_eq!(ItemResource::of(&equipped).value(&h,&ComponentId::new("minecraft:damage").unwrap()),Some(Tag::Int(7)));
+  let (_,p,w)=plan_pack_exchange(&h,&next,None,&vec![None;36],w).unwrap();assert_eq!(w,0);let returned=p[0].as_ref().unwrap();assert_eq!(tank_api::payload(&h,returned),Some(7500));assert_eq!(status_data(&h,returned,"unrelated"),Some(99));
+  assert!(plan_pack_exchange(&h,&bag(&small),Some(&filled),&vec![None;36],1000).is_none());
+  assert!(plan_pack_exchange(&h,&bag(&filled),None,&vec![None;36],1000).is_none());
+  let (_,_,w)=plan_pack_exchange(&h,&bag(&small),Some(&tank),&vec![None;36],5000).unwrap();assert_eq!(w,5000);
+  assert!(plan_pack_exchange(&h,&bag(&small),Some(&filled),&vec![None;36],10001).is_none());
+ }
+ #[test]fn malformed_or_nonwater_tank_cannot_be_equipped_or_erased(){
+  use super::super::maid_tank as tank_api;
+  let (h,[small,_,_,_,tank])=fixture();
+  for (fluid,amount) in [("minecraft:lava",1000),("minecraft:water",-1),("minecraft:water",10001),("minecraft:empty",1)]{
+   let mut bad=tank.clone();
+   let t:Compound=[("FluidName".into(),Tag::String(fluid.into())),("Amount".into(),Tag::Int(amount))].into();
+   let c:Compound=[("Tanks".into(),Tag::Compound(t))].into();
+   bad.set_components([("minecraft:custom_data".into(),Tag::Compound(c))].into()).unwrap();
+   assert_eq!(tank_api::payload(&h,&bad),None);
+   assert!(plan_pack_exchange(&h,&bag(&small),Some(&bad),&vec![None;36],0).is_none());
+   assert!(plan_pack_exchange(&h,&bag(&bad),None,&vec![None;36],0).is_none());
+  }
  }
  #[test]fn maid_and_player_pack_cooldowns_expire_at_twenty_ticks(){
   let mut d=PackDelay::default();d.start(1,2,false);assert!(d.blocked(1,3,true));assert!(d.blocked(3,2,false));assert!(!d.blocked(3,2,true));

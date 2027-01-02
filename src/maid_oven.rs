@@ -35,6 +35,17 @@ static DURATION:AttachmentType<i32>=AttachmentType{
 };
 /// Original setItem resets cook progress immediately when the input identity
 /// changes, but moving more of the same item does not discard progress.
+// Called inside the same server transaction as device exchange and item returns.
+pub(crate) fn reset_device<S:AttachmentStore+?Sized>(h:&mut S,id:u32)->Result<(),AttachmentError>{
+ let holder=Holder::Entity(id);
+ for t in [&PROGRESS,&BURN,&DURATION]{
+  t.get_existing(h,holder)?;t.set(h,holder,0)?;
+  if t.get_existing(h,holder)?!=Some(0){return Err(AttachmentError::Decode)}
+ }
+ MARKER.get_existing(h,holder)?;MARKER.set(h,holder,Compound::new())?;
+ if MARKER.get_existing(h,holder)?!=Some(Compound::new()){return Err(AttachmentError::Decode)}
+ Ok(())
+}
 pub fn input_changed(h:&mut dyn ServerHost,id:u32,old:Option<&ItemStack>,new:Option<&ItemStack>)->Result<(),AttachmentError>{
     let same=match (old,new){(None,None)=>true,(Some(a),Some(b))=>ItemResource::of(a).matches(b),_=>false};
     if !same{
@@ -238,4 +249,12 @@ pub fn status(h:&mut dyn ServerHost,id:u32,level:Option<LevelRef>)->(i32,i32){
     input_changed(&mut h,20,Some(&stone),Some(&iron)).unwrap();
     assert_eq!(get(&mut h,20,&PROGRESS),Some(0));
     assert_eq!(get(&mut h,20,&BURN),Some(85));
+}
+#[test]fn device_exchange_resets_real_furnace_clocks_and_marker_only(){
+ let mut h=Attachments::default();let holder=Holder::Entity(9);
+ PROGRESS.set(&mut h,holder,17).unwrap();BURN.set(&mut h,holder,80).unwrap();DURATION.set(&mut h,holder,160).unwrap();
+ MARKER.set(&mut h,holder,[("test".into(),Tag::Int(1))].into()).unwrap();
+ reset_device(&mut h,9).unwrap();
+ for t in [&PROGRESS,&BURN,&DURATION]{assert_eq!(t.get_existing(&mut h,holder).unwrap(),Some(0))}
+ assert_eq!(MARKER.get_existing(&mut h,holder).unwrap(),Some(Compound::new()));
 }

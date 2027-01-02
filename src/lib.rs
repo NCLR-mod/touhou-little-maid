@@ -1212,6 +1212,7 @@ impl Hooks for MaidPort {
         fox_scroll_ui::tooltip(host,event.stack,event.lines);
         maid_bed::tooltip(host,event.stack,event.lines);
         maid_beacon::tooltip(host,event.stack,event.lines);
+        maid_tank::tooltip(host,event.stack,event.lines);
         if event.stack.item().id(host)==scarecrow::ID{event.lines.push((Text::literal("阻止周围48格内生成女仆妖精（97×97方形范围）"),0xffaaaaaa));}
         if event.stack.item().id(host).ends_with(":film"){maid_film::tooltip(host,event.stack,event.lines);}
         let id=event.stack.item().id(host);

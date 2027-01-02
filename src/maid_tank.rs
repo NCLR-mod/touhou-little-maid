@@ -21,6 +21,56 @@ pub static WATER:AttachmentType<i32>=AttachmentType{
     codec:Some(AttachmentCodec{encode:codec_encode,decode:codec_decode}),sync:false,
 };
 
+// The original ItemTankBackpack stores the Forge FluidStack in Tanks.
+// Preserve unrelated custom_data and all other item components. The port
+// supports water only; unsupported/malformed fluids must not be silently lost.
+pub(crate) fn is_tank(h:&dyn Host,s:&ItemStack)->bool{
+ s.item().id(h)=="touhou_little_maid:tank_backpack"
+}
+fn custom(h:&dyn Host,s:&ItemStack)->Option<Compound>{
+ match ItemResource::of(s).value(h,&ComponentId::new("minecraft:custom_data")?){
+  None=>Some(Compound::new()),Some(Tag::Compound(c))=>Some(c),_=>None
+ }
+}
+pub(crate) fn payload(h:&dyn Host,s:&ItemStack)->Option<i32>{
+ let c=custom(h,s)?;
+ let Some(tag)=c.get(&"Tanks".into())else{return Some(0)};
+ let Tag::Compound(t)=tag else{return None};
+ // Unknown keys, including fluid-specific Tag, cannot be represented here.
+ if t.len()!=2{return None}
+ let (Some(Tag::String(fluid)),Some(Tag::Int(amount)))=(t.get(&"FluidName".into()),t.get(&"Amount".into()))else{return None};
+ if !(0..=CAP).contains(amount){return None}
+ match fluid.to_string_lossy().as_str(){"minecraft:water"=>Some(*amount),"minecraft:empty" if *amount==0=>Some(0),_=>None}
+}
+pub(crate) fn with_payload(h:&dyn Host,s:&ItemStack,amount:Option<i32>)->Option<ItemStack>{
+ if !is_tank(h,s){return None}
+ payload(h,s)?;
+ let mut custom=custom(h,s)?;
+ match amount{
+  None=>{custom.remove(&"Tanks".into());},
+  Some(n) if (0..=CAP).contains(&n)=>{
+   let tank:Compound=[("FluidName".into(),Tag::String(if n==0{"minecraft:empty"}else{"minecraft:water"}.into())),("Amount".into(),Tag::Int(n))].into();
+   custom.insert("Tanks".into(),Tag::Compound(tank));
+  }
+  _=>return None,
+ }
+ let mut next=s.clone();let mut patch=s.components().map(|p|p.as_nbt().clone()).unwrap_or_default();
+ patch.insert("minecraft:custom_data".into(),Tag::Compound(custom));
+ next.set_components(patch).ok()?;next.set_count(1).ok()?;
+ Some(next)
+}
+pub(crate) fn combined_water(encoded:i32,saved:i32)->Option<i32>{
+ if !(0..=CAP).contains(&encoded)||!(0..=CAP).contains(&saved)||encoded>0&&saved>0{return None}
+ Some(encoded.max(saved))
+}
+pub fn tooltip(h:&dyn ClientHost,s:&ItemStack,lines:&mut Vec<(Text,u32)>){
+ if !is_tank(h,s){return}
+ if let Some(n)=payload(h,s){
+  let text=if n==0{Text::translate("tooltips.touhou_little_maid.tank_backpack.empty_fluid",vec![])}
+  else{Text::translate("tooltips.touhou_little_maid.tank_backpack.fluid",vec![Text::translate("block.minecraft.water",vec![]),Text::literal(n.to_string())])};
+  lines.push((text,0xffaaaaaa));
+ }
+}
 pub fn water(host:&mut dyn ServerHost,id:u32)->i32{
     WATER.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(0).clamp(0,CAP)
 }
