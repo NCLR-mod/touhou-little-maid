@@ -1291,6 +1291,7 @@
   "nclr.touhou_little_maid.maid_config_title": "Maid settings",
   "nclr.touhou_little_maid.maid_config_chat": "Chat bubble",
   "nclr.touhou_little_maid.maid_config_backpack": "Show backpack",
+  "nclr.touhou_little_maid.maid_config_back_item": "Show back item",
   "nclr.touhou_little_maid.maid_config_on": "On",
   "nclr.touhou_little_maid.maid_config_off": "Off",
   "nclr.touhou_little_maid.maid_config_sound": "Sound frequency",

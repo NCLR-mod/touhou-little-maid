@@ -294,8 +294,9 @@ const SOUND_UP:[f32;4]=[283.,72.,24.,22.];
 const PICK_PREV:[f32;4]=[224.,104.,24.,22.];
 const PICK_NEXT:[f32;4]=[283.,104.,24.,22.];
 const PACK_BTN:[f32;4]=[224.,136.,83.,22.];
+const BACK_ITEM_BTN:[f32;4]=[224.,168.,83.,22.];
 fn config_action(l:Layout,m:[f32;2])->Option<Action>{
- for (r,c) in [(CHAT_BTN,0u8),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4),(PACK_BTN,5)]{
+ for (r,c) in [(CHAT_BTN,0u8),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4),(PACK_BTN,5),(BACK_ITEM_BTN,6)]{
   if l.hit(m,r){return Some(Action::ConfigChange(c))}
  }
  if l.hit(m,BACK_BTN){return Some(Action::ConfigClose)}
@@ -329,7 +330,11 @@ fn draw_config(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef
  label(d,l,113.,143.,&loc(host,"maid_config_backpack","Backpack"),0xff404040);
  button(d,l,PACK_BTN,l.hit(mouse,PACK_BTN),pack,true);
  label(d,l,249.,143.,&loc(host,if pack{"maid_config_on"}else{"maid_config_off"},if pack{"ON"}else{"OFF"}),0xffffffff);
- label(d,l,113.,175.,&loc(host,"maid_config_saved","设置保存于当前女仆"),0xff606060);
+ let back=read("show_back_item")!=Some(0);
+ label(d,l,113.,175.,&loc(host,"maid_config_back_item","Back item"),0xff404040);
+ button(d,l,BACK_ITEM_BTN,l.hit(mouse,BACK_ITEM_BTN),back,true);
+ label(d,l,249.,175.,&loc(host,if back{"maid_config_on"}else{"maid_config_off"},if back{"ON"}else{"OFF"}),0xffffffff);
+ label(d,l,113.,207.,&loc(host,"maid_config_saved","设置保存于当前女仆"),0xff606060);
  button(d,l,BACK_BTN,l.hit(mouse,BACK_BTN),false,true);label(d,l,27.,206.,&loc(host,"maid_config_back","返回"),0xffffffff);
 }
 const CLEAR_BTN:[f32;4]=[78.,200.,62.,20.];
@@ -535,7 +540,7 @@ pub fn tick(host:&mut dyn ClientHost){
 fn config_controls_have_non_overlapping_scaled_hitboxes(){
  for size in [[338.,232.],[700.,500.],[190.,140.]]{
   let l=Layout::new(size);
-  for (r,code) in [(CHAT_BTN,0),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4),(PACK_BTN,5)]{
+  for (r,code) in [(CHAT_BTN,0),(SOUND_DOWN,1),(SOUND_UP,2),(PICK_PREV,3),(PICK_NEXT,4),(PACK_BTN,5),(BACK_ITEM_BTN,6)]{
    let r=l.r(r[0],r[1],r[2],r[3]);
    assert!(matches!(config_action(l,[r[0]+r[2]/2.,r[1]+r[3]/2.]),Some(Action::ConfigChange(v)) if v==code));
   }
