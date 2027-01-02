@@ -821,12 +821,52 @@ pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Han
  }
  true
 }
-pub fn drop_storage(host:&mut dyn ServerHost,e:u32,drops:&mut Vec<ItemDrop>){
- let Ok(data)=storage(host,e)else{return};
+// The original EntityMaid calls getTakeOffItemStack before onSpawnTombstone.
+// A tank stores its fluid in the returned item, not in the grave or revived
+// maid. Only the equipped pack slot is eligible; a grave's flattened list
+// (or another carried tank) must never be treated as equipped storage.
+fn death_tank_item(h:&dyn Host,pack:&ItemStack,saved:i32)->Option<ItemStack>{
+ use super::maid_tank as tank;
+ if pack.count()!=1||!tank::is_tank(h,pack){return None}
+ let amount=tank::combined_water(tank::payload(h,pack)?,saved)?;
+ tank::with_payload(h,pack,Some(amount))
+}
+pub fn drop_storage(host:&mut dyn ServerHost,e:u32,drops:&mut Vec<ItemDrop>,maid_death:bool){
  let Some(pos)=host.entity(e).and_then(|r|r.position(host))else{return;};
- let held:Vec<_>=data.iter().flatten().filter_map(|(r,n)|r.to_stack(*n)).collect();
+ drop_storage_at(host,e,pos,drops,maid_death);
+}
+fn drop_storage_at(host:&mut dyn ServerHost,e:u32,pos:[f64;3],drops:&mut Vec<ItemDrop>,maid_death:bool){
+ let Ok(data)=storage(host,e)else{return};
+ let holder=Holder::Entity(e);
+ let mut clear_water=false;
+ let mut equipped_return=None;
+ if maid_death{
+  if let Some(pack)=peek(&data,PACK_INDEX).filter(|s|super::maid_tank::is_tank(host,s)){
+   equipped_return=super::maid_tank::WATER.get_existing(host,holder).ok().and_then(|n|death_tank_item(host,&pack,n.unwrap_or(0)));
+   clear_water=equipped_return.is_some();
+   if !clear_water{
+    // Unrepresentable or conflicting legacy fluids: return the original
+    // stack intact, never invent a merged quantity or erase its payload.
+    super::log::slog(host,"maid death: tank payload could not be reconciled; preserving original tank item");
+   }
+  }
+ }
+ let held:Vec<_>=data.iter().enumerate().filter_map(|(i,v)|{
+  if i==PACK_INDEX{if let Some(ref pack)=equipped_return{return Some(pack.clone())}}
+  let (r,n)=v.as_ref()?;r.to_stack(*n)
+ }).collect();
  if held.is_empty(){return}
- if BAG.remove(host,Holder::Entity(e)).is_ok(){for stack in held{drops.push(ItemDrop::new(stack,pos,[0.,0.15,0.],10));}}
+ // Clear real owned stacks BEFORE appending to finalized drops. Repeated
+ // death/fallback callbacks see no pack and cannot return the water twice.
+ // This also covers the native-drop fallback if grave spawn is refused.
+ // The holder is already dying; avoid querying or broadcasting its
+ // cosmetic backpack pose. Remove the same authoritative raw bag.
+ if RAW_BAG.remove(host,holder).is_ok()&&matches!(RAW_BAG.get_existing(host,holder),Ok(None)){
+  if clear_water&&super::maid_tank::WATER.remove(host,holder).is_err(){
+   super::log::slog(host,"maid death: water attachment cleanup refused after pack removal");
+  }
+  for stack in held{drops.push(ItemDrop::new(stack,pos,[0.,0.15,0.],10));}
+ }
 }
 
 fn bauble(host:&dyn Host,stack:&ItemStack)->bool {
@@ -2058,6 +2098,56 @@ mod pack_exchange_tests{
    assert!(plan_pack_exchange(&h,&bag(&small),Some(&bad),&vec![None;36],0).is_none());
    assert!(plan_pack_exchange(&h,&bag(&bad),None,&vec![None;36],0).is_none());
   }
+ }
+ #[test]fn death_tank_returns_exact_water_and_components_once(){
+  use super::super::maid_tank as tank_api;
+  let (mut h,[_,_,_,stone,mut tank])=fixture();
+  tank.set_components([("minecraft:custom_data".into(),Tag::Compound([("unrelated".into(),Tag::Int(77))].into()))].into()).unwrap();
+  h.level.entity(20,"minecraft:wandering_trader");
+  let holder=Holder::Entity(20);
+  let mut d=bag(&tank);
+  d[0]=Some((ItemResource::of(&stone),4));
+  let spare=tank_api::with_payload(&h,&tank,Some(1500)).unwrap();
+  d[1]=Some((ItemResource::of(&spare),1));
+  let raw=encode_bag(&h,&d).unwrap();RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
+  tank_api::WATER.set(&mut h.attachments,holder,7500).unwrap();
+  let mut drops=vec![];drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true);
+  assert_eq!(drops.len(),3);
+  assert_eq!(drops[0].stack.count(),4);
+  assert_eq!(tank_api::payload(&h,&drops[1].stack),Some(1500));
+  let returned=&drops[2].stack;
+  assert_eq!(tank_api::payload(&h,returned),Some(7500));
+  assert_eq!(status_data(&h,returned,"unrelated"),Some(77));
+  let (_,_,water)=plan_pack_exchange(&h,&vec![],Some(returned),&vec![None;36],0).unwrap();
+  assert_eq!(water,7500);
+  assert_eq!(tank_api::WATER.get_existing(&mut h.attachments,holder).unwrap(),None);
+  assert!(storage(&mut h,20).unwrap().is_empty());
+  drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true);assert_eq!(drops.len(),3);
+ }
+ #[test]fn grave_flattened_slot_and_non_equipped_tank_are_never_augmented(){
+  use super::super::maid_tank as tank_api;
+  let (mut h,[small,_,_,_,tank])=fixture();
+  h.level.entity(21,"minecraft:wandering_trader");
+  let holder=Holder::Entity(21);
+  let filled=tank_api::with_payload(&h,&tank,Some(3000)).unwrap();
+  let d=bag(&filled);let raw=encode_bag(&h,&d).unwrap();
+  RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
+  tank_api::WATER.set(&mut h.attachments,holder,9000).unwrap();
+  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,false);
+  assert_eq!(drops.len(),1);assert_eq!(tank_api::payload(&h,&drops[0].stack),Some(3000));
+  let mut d=bag(&small);d[1]=Some((ItemResource::of(&filled),1));let raw=encode_bag(&h,&d).unwrap();
+  RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
+  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,true);
+  assert_eq!(drops.len(),2);assert_eq!(tank_api::payload(&h,&drops[0].stack),Some(3000));
+ }
+ #[test]fn death_tank_payload_boundaries_and_conflicting_legacy_state(){
+  use super::super::maid_tank as tank_api;
+  let (h,[_,_,_,_,tank])=fixture();
+  for n in [0,1,9999,10000]{assert_eq!(tank_api::payload(&h,&death_tank_item(&h,&tank,n).unwrap()),Some(n))}
+  let stored=tank_api::with_payload(&h,&tank,Some(2000)).unwrap();
+  assert_eq!(tank_api::payload(&h,&death_tank_item(&h,&stored,0).unwrap()),Some(2000));
+  assert!(death_tank_item(&h,&stored,1).is_none());
+  assert!(death_tank_item(&h,&tank,-1).is_none());assert!(death_tank_item(&h,&tank,10001).is_none());
  }
  #[test]fn maid_and_player_pack_cooldowns_expire_at_twenty_ticks(){
   let mut d=PackDelay::default();d.start(1,2,false);assert!(d.blocked(1,3,true));assert!(d.blocked(3,2,false));assert!(!d.blocked(3,2,true));

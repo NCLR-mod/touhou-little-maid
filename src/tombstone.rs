@@ -23,7 +23,7 @@ pub fn capture(h:&mut dyn ServerHost,dead:u32,drops:&mut Vec<ItemDrop>){
  let maid_uuid=e.uuid(h);let stable=super::fox_scroll::maid_key(h,e);
  super::fox_scroll::forget_maid(h,maid_uuid,stable);
  let dead_name=e.name(h);
- let Some(owner)=super::owner_id(h,dead)else{super::maid_inventory::drop_storage(h,dead,drops);return};
+ let Some(owner)=super::owner_id(h,dead)else{super::maid_inventory::drop_storage(h,dead,drops,true);return};
  let (Some(pos),Some(level))=(e.position(h),e.level(h))else{return};
  // Native engine has already cleared the equipment slots that actually
  // rolled to drop. Recover any remaining gear from older saved maids only
@@ -35,7 +35,7 @@ pub fn capture(h:&mut dyn ServerHost,dead:u32,drops:&mut Vec<ItemDrop>){
    }
   }
  }
- super::maid_inventory::drop_storage(h,dead,drops);
+ super::maid_inventory::drop_storage(h,dead,drops,true);
  if let Some(film)=super::maid_film::make(h,e){drops.push(ItemDrop::new(film,pos,[0.,0.1,0.],10));}
  if drops.is_empty(){return}
  // Retain protection even if world spawning is unavailable.
@@ -83,6 +83,6 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
 
 pub fn fallback_drops(h:&mut dyn ServerHost,id:u32,drops:&mut Vec<ItemDrop>){
  let owner=super::owner_id(h,id);let n=drops.len();
- super::maid_inventory::drop_storage(h,id,drops);
+ super::maid_inventory::drop_storage(h,id,drops,false);
  for d in &mut drops[n..]{d.target=owner;d.age=ItemDrop::UNLIMITED_LIFETIME;}
 }
