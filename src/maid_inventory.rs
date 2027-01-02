@@ -17,6 +17,36 @@ pub const PACK_INDEX:usize=36;
 pub const EXTRA_BAG_START:usize=100;
 pub const BASE_BAG:usize=9;
 pub const MAX_BAG:usize=45;
+// Original device inventory indices 6..17, in two rows. These are real
+// existing attachment slots, not a separate inventory. The wire uses a
+// reserved SWAP range beyond the 25 board-game slots.
+pub const DEVICE_BAG_START:usize=25;
+pub const DEVICE_BAG_COUNT:usize=12;
+pub fn device_bag_slots()->std::ops::Range<usize>{DEVICE_BAG_START..DEVICE_BAG_START+DEVICE_BAG_COUNT}
+fn device_bag_index(view:usize,actual:usize,slot:usize,cap:usize)->Option<usize>{
+ if !matches!(view,2|3)||view!=actual||!device_bag_slots().contains(&slot){return None}
+ let logical=6+slot-DEVICE_BAG_START;
+ (logical<cap).then(||bag_index(logical))
+}
+pub fn device_bag_button(view:usize,right:bool)->Option<u8>{
+ match view{2=>Some(u8::from(right)),3=>Some(2+u8::from(right)),_=>None}
+}
+pub fn device_bag_wire(view:usize,mode:i32,slot:usize,button:i32)->Option<bool>{
+ if mode!=2||!device_bag_slots().contains(&slot){return None}
+ if Some(button)==device_bag_button(view,false).map(i32::from){Some(false)}
+ else if Some(button)==device_bag_button(view,true).map(i32::from){Some(true)}else{None}
+}
+pub fn device_kind_id(id:&str)->usize{
+ match id{"touhou_little_maid:crafting_table_backpack"=>1,"touhou_little_maid:furnace_backpack"=>2,"touhou_little_maid:tank_backpack"=>3,_=>0}
+}
+fn device_from_bag(host:&dyn Host,data:&StackList<ItemResource>)->usize{
+ peek(data,PACK_INDEX).map_or(0,|p|device_kind_id(&p.item().id(host)))
+}
+fn device_bag_snapshot(host:&dyn Host,data:&StackList<ItemResource>,view:usize,out:&mut [Option<ItemStack>]){
+ let actual=device_from_bag(host,data);
+ let cap=local_capacity(host,data);
+ for i in device_bag_slots(){out[i]=device_bag_index(view,actual,i,cap).and_then(|j|peek(data,j))}
+}
 pub fn bag_index(logical:usize)->usize {if logical<36{logical}else{EXTRA_BAG_START+logical-36}}
 pub fn bag_indices(cap:usize)->impl Iterator<Item=usize>{(0..cap.min(MAX_BAG)).map(bag_index)}
 pub fn bag_offset(cap:usize,page:usize)->usize{if cap>36&&page>0{36}else{0}}
@@ -69,6 +99,11 @@ impl BagStorage{
  pub fn set(&self,h:&mut dyn ServerHost,holder:Holder,data:StackList<ItemResource>)->Result<(),AttachmentError>{
   let saved=encode_bag(h,&data)?;RAW_BAG.set(h,holder,saved)?;super::maid_backpack_render::equipped(h,holder,peek(&data,PACK_INDEX).as_ref(),peek(&data,super::maid_backpack_render::BACK_ITEM_SLOT).as_ref());Ok(())
  }
+ // Device pages cannot resolve the equipped pack or the displayed back item.
+ // Persist the same bag record without redundant visual sync on every slot click.
+ fn set_device_contents(&self,h:&mut dyn ServerHost,holder:Holder,data:&StackList<ItemResource>)->Result<(),AttachmentError>{
+  let saved=encode_bag(h,data)?;RAW_BAG.set(h,holder,saved)
+ }
  pub fn remove(&self,h:&mut dyn ServerHost,holder:Holder)->Result<(),AttachmentError>{RAW_BAG.remove(h,holder)?;super::maid_backpack_render::equipped(h,holder,None,None);Ok(())}
 }
 
@@ -105,7 +140,7 @@ pub fn toggle_home(h:&mut dyn ServerHost,e:EntityRef)->bool{
 pub fn home_allows(home:Option<[f64;3]>,p:[f64;3])->bool{home.is_none_or(|a|(0..3).map(|i|(p[i]-a[i]).powi(2)).sum::<f64>()<=256.)}
 pub fn standing(host:&mut dyn ServerHost,id:u32)->bool{STAND.get_existing(host,Holder::Entity(id)).ok().flatten().unwrap_or(false)}
 fn storage_capacity(host:&dyn Host,stack:&ItemStack)->usize{
- for (name,n) in [("touhou_little_maid:maid_backpack_small",21),("touhou_little_maid:maid_backpack_middle",33),("touhou_little_maid:maid_backpack_big",45),("touhou_little_maid:crafting_table_backpack",27),("touhou_little_maid:furnace_backpack",27),("touhou_little_maid:tank_backpack",9),("touhou_little_maid:ender_chest_backpack",9)] {if stack.item().id(host)==name{return n;}} 0
+ for (name,n) in [("touhou_little_maid:maid_backpack_small",21),("touhou_little_maid:maid_backpack_middle",33),("touhou_little_maid:maid_backpack_big",45),("touhou_little_maid:crafting_table_backpack",27),("touhou_little_maid:furnace_backpack",27),("touhou_little_maid:tank_backpack",18),("touhou_little_maid:ender_chest_backpack",9)] {if stack.item().id(host)==name{return n;}} 0
 }
 /// Ender backpacks expose the owning player's 27-slot ender chest.
 fn is_ender_pack(host:&dyn Host,stack:&ItemStack)->bool {
@@ -134,10 +169,7 @@ fn control(host:&dyn Host,item:&str,label:&str)->Option<ItemStack>{
 /// 装备中的背包对应的专用界面：1 工作台、2 熔炉、3 水箱，0 没有。
 pub fn device(host:&mut dyn ServerHost,id:u32)->usize{
  let Ok(data)=storage(host,id) else {return 0};
- let Some(pack)=peek(&data,PACK_INDEX) else {return 0};
- match pack.item().id(host).rsplit(':').next().unwrap_or("") {
-  "crafting_table_backpack"=>1,"furnace_backpack"=>2,"tank_backpack"=>3,_=>0
- }
+ device_from_bag(host,&data)
 }
 pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page:usize,selected:Option<usize>,view:usize)->Vec<Option<ItemStack>>{
  let mut out=vec![None;CONTAINER];let id=e.id();
@@ -202,12 +234,14 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
   out[1]=peek(&data,super::maid_oven::FUEL);
   out[2]=peek(&data,super::maid_oven::OUT);
   for i in 3..42{out[i]=None;}
+  device_bag_snapshot(host,&data,view,&mut out);
   out[BACKPACK]=control(host,"minecraft:furnace","furnace_back");
   out[FOLLOW]=None;out[STAND_SLOT]=None;out[SIT]=None;out[VOICE]=None;
  }
  if view==3 {
   // 水箱页：不占用任何槽，只显示水量；42 返回。
   for i in 0..42{out[i]=None;}
+  if let Ok(data)=storage(host,id){device_bag_snapshot(host,&data,view,&mut out);}
   out[BACKPACK]=control(host,"minecraft:water_bucket","tank_back");
   out[FOLLOW]=None;out[STAND_SLOT]=None;out[SIT]=None;out[VOICE]=None;
  }
@@ -220,7 +254,9 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
 }
 #[derive(Clone)]
 enum Slot{Place(ItemPlace),Bag(usize),Ender(u128,usize)}
-fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,bag_page:usize,limit:usize,view:usize)->Option<Slot>{
+fn slot(uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,bag_page:usize,limit:usize,view:usize,actual:usize)->Option<Slot>{
+ if view!=0&&view!=actual{return None}
+ if let Some(j)=device_bag_index(view,actual,i,cap){return Some(Slot::Bag(j))}
  match i{
   0..=8 if view==1=>Some(Slot::Bag(super::maid_craft::GRID+i)),
   0..=2 if view==2=>Some(Slot::Bag([super::maid_oven::INPUT,super::maid_oven::FUEL,super::maid_oven::OUT][i])),
@@ -231,7 +267,7 @@ fn slot(menu:MenuRef,uuid:u128,id:u32,i:usize,cap:usize,ender:bool,page:usize,ba
  6..=41 if i-6+bag_offset(cap,bag_page)<cap=>{let logical=i-6+bag_offset(cap,bag_page);Some(if ender&&logical>=BASE_BAG{Slot::Ender(uuid,logical-BASE_BAG)}else{Slot::Bag(bag_index(logical))})},
  BACKPACK=>Some(Slot::Bag(PACK_INDEX)),
  48..=53 if page*6+i-48<limit=>Some(Slot::Bag(BAUBLE_INDEX+page*6+i-48)),
- _=>{let _=menu;None}
+ _=>None
  }
 }
 fn read(host:&mut dyn ServerHost,data:&StackList<ItemResource>,s:&Slot)->Option<ItemStack>{match s{Slot::Place(ItemPlace::PlayerSlot{player,slot})=>player_slot(host,*player,*slot),Slot::Place(p)=>p.stack(host),Slot::Bag(i)=>peek(data,*i),Slot::Ender(uuid,i)=>ender_slot(host,*uuid,*i)}}
@@ -320,7 +356,7 @@ fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
 }
 /// Click-to-select and click-to-place. All actual item movement happens on the server.
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
-pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize,right:bool)->Option<usize>{
+pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize,right:bool)->Option<usize>{
  let id=e.id();
  if view==3&&index<2 {
   return if !right&&selected.is_some_and(|i|tank_bucket_transfer(host,uuid,e,i,index==0)){None}else{selected};
@@ -330,7 +366,8 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
  let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
  let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));
  let limit=bauble_limit(favor(host,id));
- let resolve=|i|slot(menu,uuid,id,i,cap,ender,page,bag_page,limit,view);
+ let actual=device_from_bag(host,&data);
+ let resolve=|i|slot(uuid,id,i,cap,ender,page,bag_page,limit,view,actual);
  let Some(dst)=resolve(index)else{return selected};
  let b=read(host,&data,&dst);
  let Some(from)=selected else{return if b.is_some(){Some(index)}else{None}};
@@ -365,7 +402,8 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
    super::maid_oven::input_changed(h,id,b.as_ref(),new_b.as_ref()).map_err(|_|())?;
   }
   if matches!(src,Slot::Bag(_))||matches!(dst,Slot::Bag(_)){
-   BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;
+   if matches!(view,2|3){BAG.set_device_contents(h,Holder::Entity(id),&data).map_err(|_|())?;}
+   else{BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;}
   }
   Ok::<(),()>(())
  });
@@ -491,7 +529,7 @@ fn quick_plan(source:u32,slots:&[(Option<u32>,u32)])->Vec<(usize,u32)>{
   if left==0{return plan}
  }}plan
 }
-pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,index:usize)->bool{
+pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,_menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,index:usize)->bool{
  let id=e.id();let Ok(mut data)=storage(host,id)else{return false};let before=data.clone();
  let pack=peek(&data,PACK_INDEX);let cap=pack.as_ref().map_or(BASE_BAG,|s|capacity(host,s));
  let ender=pack.as_ref().is_some_and(|s|is_ender_pack(host,s));let limit=bauble_limit(favor(host,id));
@@ -499,7 +537,7 @@ pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,pa
  // Armor, hands, accessory and backpack equipment remain explicit actions.
  let from_player=(54..90).contains(&index);
  if !from_player&&!(6..42).contains(&index){return false}
- let Some(src)=slot(menu,uuid,id,index,cap,ender,page,bag_page,limit,0)else{return false};
+ let Some(src)=slot(uuid,id,index,cap,ender,page,bag_page,limit,0,0)else{return false};
  // The ender-chest setter cannot distinguish an unrepresentable item from
  // an empty guest slot. Keep that special inventory on the explicit path;
  // quick storage uses only the maid's actual local backpack cells.
@@ -509,7 +547,7 @@ pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,pa
   bag_indices(local_capacity(host,&data)).map(Slot::Bag).collect()
  }else{
   // Original container transfers back into the player in reverse menu order.
-  (54..90).rev().filter_map(|i|slot(menu,uuid,id,i,cap,ender,page,bag_page,limit,0)).collect()
+  (54..90).rev().filter_map(|i|slot(uuid,id,i,cap,ender,page,bag_page,limit,0,0)).collect()
  };
  let previous:Vec<_>=destinations.iter().map(|s|read(host,&data,s)).collect();
  let resource=ItemResource::of(&stack);
@@ -1596,4 +1634,73 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
  assert!(!accepts(&h,&Slot::Bag(super::maid_oven::FUEL),&bucket));
  assert!(!accepts(&h,&Slot::Bag(super::maid_oven::OUT),&stone));
  assert_eq!(max_for(&h,&Slot::Bag(super::maid_oven::OUT),&stone),0);
+}
+
+#[test]fn original_device_bag_mapping_and_wire_isolated(){
+ assert_eq!(device_bag_slots().collect::<Vec<_>>(),(25..37).collect::<Vec<_>>());
+ for v in [2,3]{
+  for (i,j) in device_bag_slots().zip(6..18){
+   assert_eq!(device_bag_index(v,v,i,18),Some(j));
+   assert_eq!(device_bag_index(v,5-v,i,27),None);
+   assert_eq!(device_bag_index(v,v,i,j),None);
+   for right in [false,true]{
+    let button=i32::from(device_bag_button(v,right).unwrap());
+    assert_eq!(device_bag_wire(v,2,i,button),Some(right));
+    assert_eq!(device_bag_wire(5-v,2,i,button),None);
+    for other in [0,1,4,5]{assert_eq!(device_bag_wire(other,2,i,button),None);}
+    assert_eq!(device_bag_wire(v,0,i,button),None);
+    assert!(super::maid_board::cell_from_wire(i,button).is_none());
+   }
+  }
+ }
+ for bad in [24,37,42,54,90,usize::MAX]{assert!(device_bag_index(2,2,bad,27).is_none());assert!(device_bag_wire(2,2,bad,0).is_none());}
+ assert_eq!(device_kind_id("foreign:tank_backpack"),0);
+ assert_eq!(device_kind_id("touhou_little_maid:tank_backpack"),3);
+ assert_eq!(device_kind_id("touhou_little_maid:furnace_backpack"),2);
+}
+#[test]fn device_bag_actual_native_storage_and_transfer(){
+ use mod_api::prelude::{ItemsHost,EntitiesHost};
+ let mut h=mod_api::testing::FakeHost::new();
+ let ids=["minecraft:stone","touhou_little_maid:furnace_backpack","touhou_little_maid:tank_backpack"].map(|s|Identifier::parse_namespaced(s).unwrap());
+ h.registries.resolve_items(ids.clone()).unwrap();
+ let [stone,furnace,tank]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+ h.join(1,10);h.level.entity(20,"minecraft:wandering_trader");
+ let e=h.entity(20).unwrap();let holder=Holder::Entity(20);
+ assert_eq!(capacity(&h,&furnace),27);assert_eq!(capacity(&h,&tank),18);
+ for (view,pack) in [(2,&furnace),(3,&tank)]{
+  let mut data=vec![None;PACK_INDEX+1];
+  data[PACK_INDEX]=Some((ItemResource::of(pack),1));
+  data[18]=if view==2{Some((ItemResource::of(&stone),7))}else{None};
+  data[6]=Some((ItemResource::of(&stone),4));
+  data[17]=Some((ItemResource::of(&stone),2));
+  let encoded=encode_bag(&h,&data).unwrap();RAW_BAG.set(&mut h.attachments,holder,encoded).unwrap();
+  let mut menu=vec![None;CONTAINER];
+  device_bag_snapshot(&h,&data,view,&mut menu);
+  assert_eq!(menu[25].as_ref().unwrap().count(),4);
+  assert_eq!(menu[36].as_ref().unwrap().count(),2);
+  assert!(menu[26..36].iter().all(Option::is_none));
+  device_bag_snapshot(&h,&data,5-view,&mut menu);
+  assert!(device_bag_slots().all(|i|menu[i].is_none()));
+  // Real BAG -> BAG transfer: move one, then remaining, using the
+  // same server transaction path as the menu. Preserve legacy overflow.
+  assert_eq!(select_or_move(&mut h,1,e,0,0,None,25,view,false),Some(25));
+  assert_eq!(select_or_move(&mut h,1,e,0,0,Some(25),36,view,true),Some(25));
+  let saved=storage(&mut h,20).unwrap();
+  assert_eq!(peek(&saved,6).unwrap().count(),3);assert_eq!(peek(&saved,17).unwrap().count(),3);
+  assert_eq!(peek(&saved,18).as_ref().map(ItemStack::count),if view==2{Some(7)}else{None});
+  assert_eq!(select_or_move(&mut h,1,e,0,0,Some(25),36,view,false),None);
+  let saved=storage(&mut h,20).unwrap();assert!(peek(&saved,6).is_none());assert_eq!(peek(&saved,17).unwrap().count(),6);
+  // Mismatched special page cannot alter the real inventory.
+  assert_eq!(select_or_move(&mut h,1,e,0,0,Some(36),25,5-view,false),Some(36));
+  assert_eq!(peek(&storage(&mut h,20).unwrap(),17).unwrap().count(),6);
+  // The SDK FakeHost does not implement native player_inventory_slots
+  // or the direct player setter. Verify actual slot routing here; the
+  // existing production player transfer implementation is unchanged.
+  assert!(matches!(slot(1,20,81,capacity(&h,pack),false,0,0,10,view,view),Some(Slot::Place(ItemPlace::PlayerSlot{player:1,slot:0}))));
+  assert!(matches!(slot(1,20,80,capacity(&h,pack),false,0,0,10,view,view),Some(Slot::Place(ItemPlace::PlayerSlot{player:1,slot:35}))));
+  // Original logical page slots remain ordinary inventory on the main screen.
+  assert!(matches!(slot(1,20,23,capacity(&h,pack),false,0,0,10,0,0),Some(Slot::Bag(17))));
+  let saved=storage(&mut h,20).unwrap();
+  assert_eq!(decode_bag(&h,&encode_bag(&h,&saved).unwrap()).unwrap(),saved);
+ }
 }

@@ -997,6 +997,24 @@ impl Hooks for MaidPort {
         if let Ok(index)=usize::try_from(event.slot) {
           // A stale skin-picker session returns to the regular inventory.
           if session.view==4{session.view=0;session.selected=None;}
+          if matches!(session.view,1..=3)&&maid_inventory::device(host,id)!=session.view{
+            session.view=0;session.selected=None;
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
+            let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
+          // New device-bag wire is separate from ordinary pickup and board cells.
+          // A delayed device packet must never become a main-page inventory click.
+          if event.mode==2&&maid_inventory::device_bag_slots().contains(&index){
+            if let Some(right)=maid_inventory::device_bag_wire(session.view,event.mode as i32,index,event.button as i32){
+              if host.menu(event.uuid,event.window).is_some(){
+                session.selected=maid_inventory::select_or_move(host,event.uuid,session.entity,session.page,session.bag_page,session.selected,index,session.view,right);
+              }
+            }
+            self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
+            let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);
+            let _=host.menu_set_items(event.uuid,event.window,items);return;
+          }
           // 设备页（工作台/熔炉/水箱）：整页自己处理，处理完刷新槽位并返回。
           // Reserved wire Slot/SWAP for config. Every other mode on this
           // settings view is a no-op: delayed config packets cannot move items
@@ -1015,7 +1033,7 @@ impl Hooks for MaidPort {
           if session.view!=0 {
             let mut touched=false;
             match (event.mode,index) {
-              (0,maid_inventory::BACKPACK)=>session.view=0,
+              (0,maid_inventory::BACKPACK) if event.button==0=>{session.view=0;session.selected=None;},
               (0,maid_inventory::FOLLOW) if session.view==1=>{maid_craft::clear(host,id);touched=true;}
               (0,9) if session.view==1=>{
                 match session.entity.level(host).map(|level|maid_craft::take(host,level,id)) {
@@ -1025,9 +1043,9 @@ impl Hooks for MaidPort {
                 }
                 touched=true;
               }
-              (0,i) if ((i<9&&(session.view==1||i<3))||(54..90).contains(&i))=>{
-                if let Some(menu)=host.menu(event.uuid,event.window){
-                  session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,i,session.view,event.button==1);
+              (0,i) if (0..=1).contains(&event.button)&&((i<9&&(session.view==1||i<3))||(54..90).contains(&i))=>{
+                if host.menu(event.uuid,event.window).is_some(){
+                  session.selected=maid_inventory::select_or_move(host,event.uuid,session.entity,session.page,session.bag_page,session.selected,i,session.view,event.button==1);
                 }
                 touched=true;
               }
@@ -1174,8 +1192,8 @@ impl Hooks for MaidPort {
                 session.page=if event.button==1{(session.page+4)%5}else{(session.page+1)%5};
                 session.selected=None;
               },
-              _=>{if let Some(menu)=host.menu(event.uuid,event.window){
-                session.selected=maid_inventory::select_or_move(host,event.uuid,menu,session.entity,session.page,session.bag_page,session.selected,index,session.view,event.button==1);
+              _=>{if host.menu(event.uuid,event.window).is_some(){
+                session.selected=maid_inventory::select_or_move(host,event.uuid,session.entity,session.page,session.bag_page,session.selected,index,session.view,event.button==1);
               }}
             }
           }

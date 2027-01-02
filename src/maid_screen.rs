@@ -19,7 +19,7 @@ impl Layout{
  fn r(self,x:f32,y:f32,w:f32,h:f32)->[f32;4]{[self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale]}
  fn hit(self,m:[f32;2],r:[f32;4])->bool{let p=self.r(r[0],r[1],r[2],r[3]);m[0]>=p[0]&&m[0]<p[0]+p[2]&&m[1]>=p[1]&&m[1]<p[1]+p[3]}
 }
-#[derive(Clone,Copy)] enum Action{Click(usize,bool),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),BoardCell(usize),Close,Device,Home,Pickup,PickupMode,Rideable,BagPage,Shift(bool),ConfigOpen,ConfigClose,ConfigChange(u8)}
+#[derive(Clone,Copy)] enum Action{Click(usize,bool),DeviceBag(usize,bool,usize),QuickMove(usize),Attack(usize),Work(usize),BoardCommand(bool),BoardCell(usize),Close,Device,Home,Pickup,PickupMode,Rideable,BagPage,Shift(bool),ConfigOpen,ConfigClose,ConfigChange(u8)}
 #[derive(Clone,Copy)] struct Request {menu:MenuRef,action:Action}
 static BOARD_VIEW:Mutex<bool>=Mutex::new(false);
 static PENDING:Mutex<VecDeque<Request>>=Mutex::new(VecDeque::new());
@@ -279,9 +279,7 @@ fn view_of(host:&dyn ClientHost,menu:MenuRef)->usize{
 }
 fn device_kind(host:&dyn ClientHost,menu:MenuRef)->usize{
  let Some(pack)=menu.slot(host,inv::BACKPACK).flatten()else{return 0};
- match pack.item().id(host).rsplit(':').next().unwrap_or("") {
-  "crafting_table_backpack"=>1,"furnace_backpack"=>2,"tank_backpack"=>3,_=>0
- }
+ inv::device_kind_id(&pack.item().id(host))
 }
 
 fn craft_rect(i:usize)->[f32;4]{[180.+(i%3) as f32*24.,52.+(i/3) as f32*24.,22.,22.]}
@@ -362,6 +360,27 @@ fn draw_craft(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,
  }
 }
 
+// The source device screens have two rows of six extra inventory cells.
+// Keep the original lower device sprites unchanged; use the free left panel
+// for the touch-sized storage cells on the port's existing 338x232 layout.
+fn device_bag_rect(i:usize)->Option<[f32;4]>{
+ if !inv::device_bag_slots().contains(&i){return None}
+ let n=i-inv::DEVICE_BAG_START;
+ Some([8.+(n%6) as f32*18.,31.+(n/6) as f32*18.,17.,17.])
+}
+fn device_bag_hit(l:Layout,mouse:[f32;2])->Option<usize>{
+ inv::device_bag_slots().find(|&i|device_bag_rect(i).is_some_and(|r|l.hit(mouse,r)))
+}
+fn draw_device_bag(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
+ label(d,l,8.,20.,"背包储物栏",0xff404040);
+ let selected=status_int(host,menu,"selected");
+ let cap=status_int(host,menu,"bag_capacity").max(0) as usize;
+ for i in inv::device_bag_slots(){
+  let r=device_bag_rect(i).unwrap();let locked=6+i-inv::DEVICE_BAG_START>=cap;
+  slot(d,l,r,locked,l.hit(mouse,r)||selected==i as i32);
+  if !locked{if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}}
+ }
+}
 const OVEN_IN:[f32;4]=[175.,41.5,24.,24.];
 const OVEN_FUEL:[f32;4]=[175.,100.5,24.,24.];
 const OVEN_OUT:[f32;4]=[265.,71.5,24.,24.];
@@ -372,6 +391,7 @@ fn status_int(host:&dyn ClientHost,menu:MenuRef,key:&str)->i32{
 fn draw_oven(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
  panel(d,l,[1.,1.,336.,230.]);
  label(d,l,8.,7.,"熔炉背包",0xff404040);
+ draw_device_bag(host,d,l,menu,mouse);
  let prog=status_int(host,menu,"prog");let flame=status_int(host,menu,"flame");
  // Original lower panel (source y=58 below extra bag slots).
  const ATLAS:&str="touhou_little_maid:gui/sprites/maid_furnace";
@@ -411,6 +431,7 @@ fn gauge_height(water:i32,cap:i32)->f32{
 fn draw_tank(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
  panel(d,l,[1.,1.,336.,230.]);
  label(d,l,8.,7.,"水箱背包",0xff404040);
+ draw_device_bag(host,d,l,menu,mouse);
  let cap=status_int(host,menu,"cap").max(1);
  let water=status_int(host,menu,"water").clamp(0,cap);
  let selected=status_int(host,menu,"selected");
@@ -422,11 +443,11 @@ fn draw_tank(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,m
  for (r,item) in [(TANK_IN,"minecraft:water_bucket"),(TANK_OUT,"minecraft:bucket")]{
   slot(d,l,r,false,l.hit(mouse,r));icon(host,d,l,item,r[0]+4.,r[1]+4.,r[2]-8.);
  }
- label(d,l,8.,35.,"先选择下方水桶",0xff404040);
- label(d,l,8.,52.,"再点上方槽存水",0xff404040);
- label(d,l,8.,69.,"空桶点下方取水",0xff404040);
- label(d,l,8.,91.,"每次 1000 mB",0xff404040);
- label(d,l,8.,108.,"满水或背包满时停止",0xff606060);
+ label(d,l,8.,73.,"先选择下方水桶",0xff404040);
+ label(d,l,8.,87.,"再点上方槽存水",0xff404040);
+ label(d,l,8.,101.,"空桶点下方取水",0xff404040);
+ label(d,l,8.,115.,"每次 1000 mB",0xff404040);
+ label(d,l,8.,129.,"满水或背包满时停止",0xff606060);
  label(d,l,205.,139.,&format!("{water}/{cap} mB"),0xff404040);
  button(d,l,BACK_BTN,l.hit(mouse,BACK_BTN),false,true);
  label(d,l,26.,206.,"返回",0xffffffff);
@@ -495,6 +516,9 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   return Flow::Cancel;
  }
  if view!=0 {
+  if matches!(view,2|3)&&(button==0||button==1){
+   if let Some(i)=device_bag_hit(l,mouse){queue(menu,Action::DeviceBag(i,button==1,view));return Flow::Cancel}
+  }
   if button==0 {
    match view {
     1=>{
@@ -560,7 +584,11 @@ pub fn scroll(host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->
 pub fn tick(host:&mut dyn ClientHost){
  let Some(req)=PENDING.lock().unwrap_or_else(|e|e.into_inner()).pop_front()else{return};
  if host.local_player().and_then(|p|p.container_menu(host))!=Some(req.menu){return;}
- match req.action{Action::BoardCell(i)=>{if let Some((slot,button))=super::maid_board::wire_cell(i){req.menu.click(host,&[MenuClick::Swap{slot,with:SwapWith::Hotbar(button)}]);}},Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::PickupMode=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(4)}]);},Action::Rideable=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(3)}]);},Action::ConfigOpen=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::OPEN)}]);},Action::ConfigClose=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::CLOSE)}]);},Action::ConfigChange(c)=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(c)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
+ match req.action{Action::DeviceBag(i,right,view)=>{
+  if view_of(host,req.menu)==view&&inv::device_bag_slots().contains(&i){
+   if let Some(button)=inv::device_bag_button(view,right){req.menu.click(host,&[MenuClick::Swap{slot:i,with:SwapWith::Hotbar(button)}]);}
+  }
+ },Action::BoardCell(i)=>{if let Some((slot,button))=super::maid_board::wire_cell(i){req.menu.click(host,&[MenuClick::Swap{slot,with:SwapWith::Hotbar(button)}]);}},Action::BoardCommand(reset)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::VOICE,with:SwapWith::Hotbar(if reset{7}else{8})}]);},Action::Work(i)=>{let n=super::maid_work::MODES.iter().position(|m|*m==i).unwrap_or(0);req.menu.click(host,&[MenuClick::Swap{slot:if n<9{inv::STATUS}else{inv::VOICE},with:SwapWith::Hotbar((n%9) as u8)}]);},Action::Attack(i)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::FOLLOW,with:SwapWith::Hotbar(i as u8)}]);},Action::Shift(back)=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(if back{6}else{5})}]);},Action::BagPage=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(2)}]);},Action::Home=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(0)}]);},Action::Pickup=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(1)}]);},Action::PickupMode=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(4)}]);},Action::Rideable=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::STAND_SLOT,with:SwapWith::Hotbar(3)}]);},Action::ConfigOpen=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::OPEN)}]);},Action::ConfigClose=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(super::maid_subconfig::CLOSE)}]);},Action::ConfigChange(c)=>{req.menu.click(host,&[MenuClick::Swap{slot:super::maid_subconfig::COMMAND_SLOT,with:SwapWith::Hotbar(c)}]);},Action::Close=>{req.menu.close(host);},Action::Device=>{req.menu.click(host,&[MenuClick::Swap{slot:inv::BACKPACK,with:SwapWith::Hotbar(0)}]);},Action::QuickMove(i)=>{req.menu.click(host,&[MenuClick::QuickMove{slot:i}]);},Action::Click(i,right)=>{req.menu.click(host,&[MenuClick::Pickup{slot:Some(i),button:if right{MouseButton::Right}else{MouseButton::Left}}]);}}
 }
 
 
@@ -577,4 +605,20 @@ fn config_controls_have_non_overlapping_scaled_hitboxes(){
   assert!(matches!(config_action(l,[r[0]+r[2]/2.,r[1]+r[3]/2.]),Some(Action::ConfigClose)));
   let r=l.r(170.,180.,1.,1.);assert!(config_action(l,[r[0],r[1]]).is_none());
  }
+}
+
+#[test]fn device_bag_scaled_touch_rects_are_disjoint(){
+ fn overlaps(a:[f32;4],b:[f32;4])->bool{a[0]<b[0]+b[2]&&b[0]<a[0]+a[2]&&a[1]<b[1]+b[3]&&b[1]<a[1]+a[3]}
+ let rects=inv::device_bag_slots().map(|i|(i,device_bag_rect(i).unwrap())).collect::<Vec<_>>();
+ assert_eq!(rects.len(),12);
+ for (i,r) in &rects{
+  for (j,s) in &rects{if i!=j{assert!(!overlaps(*r,*s));}}
+  for other in [OVEN_IN,OVEN_OUT,OVEN_FUEL,TANK_IN,TANK_OUT,TANK_FILL,BACK_BTN]{assert!(!overlaps(*r,other));}
+  for j in 54..90{assert!(!overlaps(*r,slot_rect(j).unwrap()));}
+  for size in [[338.,232.],[700.,500.],[180.,130.]]{
+   let l=Layout::new(size);let a=l.r(r[0],r[1],r[2],r[3]);
+   assert_eq!(device_bag_hit(l,[a[0]+a[2]/2.,a[1]+a[3]/2.]),Some(*i));
+  }
+ }
+ assert!(device_bag_rect(24).is_none()&&device_bag_rect(37).is_none());
 }
