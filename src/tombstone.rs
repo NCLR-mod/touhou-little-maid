@@ -20,8 +20,8 @@ pub fn join(h:&mut dyn ServerHost,e:EntityRef){
 }
 pub fn capture(h:&mut dyn ServerHost,dead:u32,drops:&mut Vec<ItemDrop>){
  let Some(e)=h.entity(dead)else{return};
- let maid_uuid=e.uuid(h);
- super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,maid_uuid);
+ let maid_uuid=e.uuid(h);let stable=super::fox_scroll::maid_key(h,e);
+ super::fox_scroll::forget_maid(h,maid_uuid,stable);
  let dead_name=e.name(h);
  let Some(owner)=super::owner_id(h,dead)else{super::maid_inventory::drop_storage(h,dead,drops);return};
  let (Some(pos),Some(level))=(e.position(h),e.level(h))else{return};

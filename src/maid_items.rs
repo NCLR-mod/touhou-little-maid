@@ -52,7 +52,7 @@ fn camera_use(h:&mut dyn ServerHost,p:PlayerRef,hand:Hand)->bool{
  // Original disables home mode on the photo's saved maid. A soul slab does not.
  d.remove(&"home".into());
  let Some(saved)=new_stack(h,"photo").and_then(|base|tagged(h,base,d))else{return true};
- let tracked=e.uuid(h);
+ let tracked=e.uuid(h);let stable=super::fox_scroll::maid_key(h,e);
  let mut next=stack.clone();let damage=next.damage().saturating_add(1);next.set_damage(damage);
  // Keep the existing lossless inventory transaction (rather than a deferred
  // world drop, whose join could be vetoed only after the maid was discarded).
@@ -63,7 +63,7 @@ fn camera_use(h:&mut dyn ServerHost,p:PlayerRef,hand:Hand)->bool{
    Ok::<(),()>(())
  }).is_ok();
  msg(h,p,if success{"portable_captured"}else{"portable_failed"});
- if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked);poof(h,level,at);
+ if success{super::fox_scroll::forget_maid(h,tracked,stable);poof(h,level,at);
   let _=p.entity().play_sound(h,"touhou_little_maid:item.camera_use",1.,1.);
   let _=p.set_item_cooldown(h,&cooldown,20);
  }
@@ -230,14 +230,14 @@ pub fn interact(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
     if !sub(h,&stack).is_empty(){msg(h,p,"portable_filled");return true}
     let Some(d)=capture_data(h,e,p.uuid())else{msg(h,p,"portable_failed");return true};
     let Some(saved)=new_stack(h,"smart_slab_empty").and_then(|base|tagged(h,base,d))else{return true};
-    let tracked_uuid=e.uuid(h);
+    let tracked_uuid=e.uuid(h);let stable=super::fox_scroll::maid_key(h,e);
     let success=h.transaction(|h,tx|{
       replace(h,tx,&place,&stack,Some(&saved))?;
       if !e.remove(h,RemovalReason::Discarded){return Err(())}
       Ok::<(),()>(())
     }).is_ok();
     msg(h,p,if success{"portable_captured"}else{"portable_failed"});
-    if success{super::fox_scroll::forget(h,super::fox_scroll::Kind::Maid,tracked_uuid);}
+    if success{super::fox_scroll::forget_maid(h,tracked_uuid,stable);}
     true
   }
   _=>false
@@ -258,6 +258,10 @@ pub fn tooltip(h:&dyn Host,stack:&ItemStack,lines:&mut Vec<(Text,u32)>){
  if let Some(kind)=RecallKind::from_id(&stack.item().id(h)){
   if kind==RecallKind::Bell&&str_tag(&d,"maid").is_none(){lines.push((ui("bell_unbound"),0xffaaaaaa));}
   else{lines.push((ui("recall_release_tip"),0xffaaaaaa));lines.push((ui("recall_loaded_tip"),0xffaaaaaa));}
+  if kind==RecallKind::Bell{if let Some((dim,pos))=bell_hint(&d){
+   lines.push((Text::translate("nclr.touhou_little_maid.fox_scroll_tip_dim",vec![Text::literal(dim)]),0xffffaa00));
+   lines.push((Text::translate("nclr.touhou_little_maid.fox_scroll_tip_pos",vec![Text::literal(format!("{}, {}, {}",pos[0],pos[1],pos[2]))]),0xffff5555));
+  }}
  }
  if stack.item().id(h)=="touhou_little_maid:smart_slab_empty" && !d.is_empty(){lines.push((ui("portable_filled"),0xffaaaaaa));}
  for k in ["entity","name","dimension"]{if let Some(v)=str_tag(&d,k){lines.push((Text::literal(v),0xffaaaaaa));}}
@@ -315,21 +319,96 @@ fn recall_one(h:&mut dyn ServerHost,level:LevelRef,e:EntityRef,at:[f64;3],kind:R
  if let Some(v)=vehicle.filter(|v|h.entity(v.id())==Some(*v)&&v.level(h)==Some(level)){let _=e.start_riding(h,v,false);}
  false
 }
+// Original ServantBellShow: last recorded dimension and position. Do not
+// mistake the old bind-time coordinates for a current search result.
+const BELL_SHOW:&str="ServantBellShow";
+fn bell_hint(d:&Compound)->Option<(String,[i32;3])>{
+ let info=compound(d,BELL_SHOW)?;let dim=str_tag(&info,"Dimension")?;
+ if dim.len()>128||Identifier::parse_namespaced(&dim).is_none(){return None}
+ let pos=compound(&info,"Pos")?;
+ Some((dim,[int_tag(&pos,"X")?,int_tag(&pos,"Y")?,int_tag(&pos,"Z")?]))
+}
+fn hint_data(mut d:Compound,r:Option<&super::fox_scroll::Record>)->Compound{
+ d.remove(&BELL_SHOW.into());
+ if let Some(r)=r{
+  let pos:Compound=[("X".into(),Tag::Int(r.pos[0])),("Y".into(),Tag::Int(r.pos[1])),("Z".into(),Tag::Int(r.pos[2]))].into();
+  let info:Compound=[("Dimension".into(),Tag::String(r.dim.as_str().into())),("Pos".into(),Tag::Compound(pos))].into();
+  d.insert(BELL_SHOW.into(),Tag::Compound(info));
+ }
+ d
+}
+fn release_hand(h:&mut dyn ServerHost,p:PlayerRef,stack:&ItemStack)->Option<Hand>{
+ if stack.count()!=1{return None}
+ if let Some(hand)=h.living(p.entity()).and_then(|l|l.used_item_hand(h)){
+  return (ItemPlace::PlayerHand{player:p.uuid(),hand}.stack(h).as_ref()==Some(stack)).then_some(hand)
+ }
+ // Native release may already have cleared the use state. Never guess
+ // between two identical held bells; only change a uniquely matching hand.
+ let mut found=None;
+ for hand in [Hand::Main,Hand::Off]{
+  if (ItemPlace::PlayerHand{player:p.uuid(),hand}).stack(h).as_ref()==Some(stack){
+   if found.is_some(){return None}found=Some(hand);
+  }
+ }
+ found
+}
+fn write_hint(h:&mut dyn ServerHost,p:PlayerRef,stack:&ItemStack,hand:Option<Hand>,r:Option<&super::fox_scroll::Record>){
+ let Some(hand)=hand else{return};
+ if (ItemPlace::PlayerHand{player:p.uuid(),hand}).stack(h).as_ref()!=Some(stack){return}
+ let old=sub(h,stack);let data=hint_data(old.clone(),r);if old==data{return}
+ if let Some(new)=tagged(h,stack.clone(),data){let _=change(h,p,hand,stack,new);}
+}
+fn tell_last_known(h:&mut dyn ServerHost,p:PlayerRef,current:&str,row:&super::fox_scroll::Record){
+ let _=p.tell(h,if row.dim==current{Text::translate("message.touhou_little_maid.servant_bell.show_pos",vec![])}
+  else{Text::translate("message.touhou_little_maid.servant_bell.not_same_dimension",vec![Text::literal(row.dim.clone())])});
+ let args=vec![Text::literal(row.name.clone()),Text::literal(row.dim.clone()),Text::literal(row.pos[0].to_string()),Text::literal(row.pos[1].to_string()),Text::literal(row.pos[2].to_string())];
+ let _=p.tell(h,Text::translate("nclr.touhou_little_maid.fox_scroll_entry",args));
+}
 pub fn recall(port:&ItemActions,h:&mut dyn ServerHost,p:PlayerRef,stack:&ItemStack)->bool{
  let id=stack.item().id(h);let Some(kind)=RecallKind::from_id(&id)else{return false};
  let target=str_tag(&sub(h,stack),"maid");
- if kind==RecallKind::Bell&&target.is_none(){msg(h,p,"bell_unbound");return false}
+ let target_id=target.as_deref().and_then(super::fox_scroll::stable_id);
+ if kind==RecallKind::Bell&&target_id.is_none(){msg(h,p,"bell_unbound");return false}
  let Some(level)=p.level(h)else{return false};let Some(at)=p.entity().position(h)else{return false};
+ let Some(dim)=current_dim(h,level)else{return false};
+ let hand=if kind==RecallKind::Bell{release_hand(h,p,stack)}else{None};
  let entities:Vec<_>=port.maids.lock().unwrap_or_else(|e|e.into_inner()).values().map(|(e,_)|*e).collect();
- let mut count=0;
+ let mut count=0;let mut matched=false;let mut loaded=std::collections::HashSet::new();
  for e in entities{
-  if h.entity(e.id())!=Some(e)||owner_id(h,e.id())!=Some(p.uuid())||e.level(h)!=Some(level)||h.living(e).and_then(|l|l.alive(h))!=Some(true){continue}
-  if kind==RecallKind::Bell&&identity(h,e)!=target{continue}
-  if recall_one(h,level,e,at,kind){count+=1;}
+  if h.entity(e.id())!=Some(e)||owner_id(h,e.id())!=Some(p.uuid())||h.living(e).and_then(|l|l.alive(h))!=Some(true){continue}
+  let key=super::fox_scroll::maid_key(h,e);
+  // Record an actual owned live maid even in a different dimension, but
+  // recall only from the player's current level, exactly as upstream.
+  if kind==RecallKind::Bell&&key!=target_id{continue}
+  super::fox_scroll::observe(h,e,super::fox_scroll::Kind::Maid,None);
+  // Count only genuinely unloaded records for the trumpet; a living maid
+  // loaded in another dimension is not an unloaded chunk record.
+  if let Some(id)=e.uuid(h){loaded.insert(id);}
+  if let Some(id)=key{loaded.insert(id);}
+  if e.level(h)!=Some(level){continue}
+  matched=true;
+  if recall_one(h,level,e,at,kind){count+=1;super::fox_scroll::observe(h,e,super::fox_scroll::Kind::Maid,None);}
  }
- if count==0{msg(h,p,"recall_missing");}else{msg(h,p,"recall_success");}
+ if kind==RecallKind::Bell{
+  if matched{write_hint(h,p,stack,hand,None);msg(h,p,if count>0{"recall_success"}else{"recall_missing"});}
+  else if let Some(row)=target_id.and_then(|id|super::fox_scroll::maid_record(h,p.uuid(),id)){
+   write_hint(h,p,stack,hand,Some(&row));tell_last_known(h,p,&dim,&row);
+  }else{write_hint(h,p,stack,hand,None);msg(h,p,"recall_missing");}
+ }else{
+  msg(h,p,if count==0{"recall_missing"}else{"recall_success"});
+  if let Some(n)=super::fox_scroll::unavailable_maids(h,p.uuid(),&loaded).filter(|&n|n>0){
+   let _=p.tell(h,Text::translate("message.touhou_little_maid.trumpet.unloaded_maid",vec![Text::literal(n.to_string())]));
+  }
+ }
  if kind==RecallKind::Bell{p.entity().play_sound(h,"minecraft:block.bell.use",2.,1.);}
  let _=p.set_item_cooldown(h,&id,kind.cooldown());true
+}
+#[test]fn bell_hint_keeps_binding_removes_stale_show_and_persists_last_record(){
+ let d:Compound=[("maid".into(),Tag::String("00000000000000000000000000000007".into())),("dimension".into(),Tag::String("minecraft:overworld".into()))].into();
+ assert!(bell_hint(&d).is_none());
+ let row=super::fox_scroll::Record{owner:1,dim:"minecraft:the_nether".into(),pos:[-17,64,2],name:"Maid".into(),seen:42};
+ let saved=hint_data(d.clone(),Some(&row));assert_eq!(bell_hint(&saved),Some((row.dim,row.pos)));
+ assert_eq!(str_tag(&saved,"maid"),str_tag(&d,"maid"));assert_eq!(hint_data(saved,None),d);
 }
 #[test]fn original_recall_release_and_cooldowns(){
  assert_eq!(RecallKind::from_id("touhou_little_maid:servant_bell"),Some(RecallKind::Bell));
@@ -448,7 +527,7 @@ impl ItemPart for ItemActions{
   // Server release is the only path that can teleport an owned maid.
   if event.entity.is_some()||!recall_release_valid(event.time_left){return}
   let HostSide::Server(h)=side else{return};
-  let Some(p)=h.players().acting_player().filter(|p|p.is_spectator(h)==Some(false)&&h.living(p.entity()).is_some_and(|l|l.alive(h)==Some(true)))else{return};
+  let Some(p)=h.players().acting_player().filter(|p|p.is_fake(h)==Some(false)&&p.is_spectator(h)==Some(false)&&h.living(p.entity()).is_some_and(|l|l.alive(h)==Some(true)))else{return};
   if recall(self,h,p,event.stack){event.used=true;}
  }
  fn use_item(&self,side:HostSide<'_>,event:&mut UseItemEvent<'_>)->Option<InteractionResult>{

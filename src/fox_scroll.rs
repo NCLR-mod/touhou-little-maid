@@ -69,6 +69,26 @@ pub(crate) fn flush(h:&dyn ServerHost){
  let Ok(path)=ConfigPath::new(FILE)else{return};
  if h.world_data_files().write(&path,&bytes).is_ok(){if let Some(s)=lock().as_mut(){if s.revision==rev{s.dirty=false;}}}
 }
+// Maids preserve a stable portable identity across a photo/slab respawn.
+// Ordinary maids already use the native UUID as that identity. Keep the
+// FSX1 schema and migrate the old native-keyed row when the maid is observed.
+pub(crate) fn stable_id(s:&str)->Option<u128>{if s.len()!=32||!s.bytes().all(|c|c.is_ascii_hexdigit()){return None}u128::from_str_radix(s,16).ok().filter(|n|*n!=0)}
+pub(crate) fn maid_key(h:&mut dyn ServerHost,e:EntityRef)->Option<u128>{
+ super::maid_items::identity(h,e).as_deref().and_then(stable_id).or_else(||e.uuid(h))
+}
+fn put_maid(s:&mut Index,native:u128,stable:u128,r:Record){
+ if stable==0||native==0||!valid(&r){return}
+ // Remove an old row only for the actual native UUID being observed.
+ if stable!=native{remove(s,(Kind::Maid,native));}
+ put(s,(Kind::Maid,stable),r);
+}
+pub(crate) fn forget_maid(h:&dyn ServerHost,native:Option<u128>,stable:Option<u128>){
+ if !ensure(h){return}
+ if let Some(s)=lock().as_mut(){
+  if let Some(id)=native{remove(s,(Kind::Maid,id));}
+  if let Some(id)=stable{remove(s,(Kind::Maid,id));}
+ }
+}
 pub(crate) fn forget(h:&dyn ServerHost,kind:Kind,uuid:Option<u128>){
  let Some(id)=uuid else{return};if !ensure(h){return}if let Some(s)=lock().as_mut(){remove(s,(kind,id));}
 }
@@ -84,7 +104,8 @@ pub(crate) fn observe(h:&mut dyn ServerHost,e:EntityRef,kind:Kind,name:Option<&s
   if kind==Kind::Grave{old.unwrap_or_else(||clean_name(&e.name(h).unwrap_or_else(||"Tombstone".into())))}else{clean_name(&e.name(h).unwrap_or_else(||"Maid".into()))}
  }};
  let r=Record{owner,dim,pos,name,seen};
- if let Some(s)=lock().as_mut(){put(s,(kind,id),r);}
+ let stable=if kind==Kind::Maid{maid_key(h,e).unwrap_or(id)}else{id};
+ if let Some(s)=lock().as_mut(){if kind==Kind::Maid{put_maid(s,id,stable,r)}else{put(s,(kind,id),r);}}
 }
 pub(crate) fn tick(h:&mut dyn ServerHost,l:LevelRef,entities:&[EntityRef],now:i64){
  // Observe at most once per five seconds per maid, spread across ticks.
@@ -103,6 +124,18 @@ pub(crate) fn owned(h:&dyn ServerHost,owner:u128,kind:Kind)->Option<Vec<(Key,Rec
  let mut rows:Vec<_>=s.entries.iter().filter(|((k,_),r)|*k==kind&&r.owner==owner).map(|(k,r)|(*k,r.clone())).collect();
  rows.sort_by(|a,b|a.1.dim.cmp(&b.1.dim).then_with(||b.1.seen.cmp(&a.1.seen)).then_with(||a.1.name.cmp(&b.1.name)).then_with(||a.1.pos.cmp(&b.1.pos)).then_with(||a.0.cmp(&b.0)));
  Some(rows)
+}
+fn owned_row(s:&Index,owner:u128,id:u128)->Option<Record>{
+ s.entries.get(&(Kind::Maid,id)).filter(|r|r.owner==owner).cloned()
+}
+pub(crate) fn maid_record(h:&dyn ServerHost,owner:u128,id:u128)->Option<Record>{
+ if !ensure(h){return None}owned_row(lock().as_ref()?,owner,id)
+}
+fn count_unavailable(s:&Index,owner:u128,loaded:&std::collections::HashSet<u128>)->usize{
+ s.entries.iter().filter(|((k,id),r)|*k==Kind::Maid&&r.owner==owner&&!loaded.contains(id)).count()
+}
+pub(crate) fn unavailable_maids(h:&dyn ServerHost,owner:u128,loaded:&std::collections::HashSet<u128>)->Option<usize>{
+ if !ensure(h){return None}Some(count_unavailable(lock().as_ref()?,owner,loaded))
 }
 fn page(s:&mut Index,owner:u128,kind:Kind,count:usize,next:bool)->(usize,usize){
  let total=count.div_ceil(PAGE).max(1);if s.pages.len()>=512&&!s.pages.contains_key(&(owner,kind)){s.pages.clear();}
@@ -148,6 +181,22 @@ pub(crate) fn register(r:&mut dyn Registrar){
   assert_eq!(decode(&encode(&s.entries)),Some(s.entries.clone()));assert_eq!(list(&s,1,Kind::Maid).len(),1);assert_eq!(list(&s,2,Kind::Grave).len(),0);
   put(&mut s,(Kind::Maid,7),row(2,"minecraft:the_nether"));assert!(list(&s,1,Kind::Maid).is_empty());assert_eq!(list(&s,2,Kind::Maid).len(),2);
   remove(&mut s,(Kind::Grave,9));assert!(list(&s,1,Kind::Grave).is_empty());
+ }
+ #[test]fn portable_maid_migrates_native_key_and_lookup_never_leaks_other_owners(){
+  let mut s=Index::default();put(&mut s,(Kind::Maid,5),row(1,"minecraft:overworld"));
+  put_maid(&mut s,5,7,row(1,"minecraft:the_nether"));
+  assert!(!s.entries.contains_key(&(Kind::Maid,5)));
+  assert_eq!(owned_row(&s,1,7).unwrap().dim,"minecraft:the_nether");
+  assert!(owned_row(&s,2,7).is_none());
+  put(&mut s,(Kind::Maid,9),row(2,"minecraft:the_end"));
+  put(&mut s,(Kind::Grave,6),row(1,"minecraft:overworld"));
+  put(&mut s,(Kind::Maid,8),row(1,"minecraft:overworld"));
+  assert_eq!(count_unavailable(&s,1,&[8].into_iter().collect()),1);
+  assert_eq!(count_unavailable(&s,1,&[7,8].into_iter().collect()),0);
+  let loaded=decode(&encode(&s.entries)).unwrap();
+  assert_eq!(loaded,s.entries);
+  assert_eq!(stable_id("00000000000000000000000000000007"),Some(7));
+  assert_eq!(stable_id("7"),None);assert_eq!(stable_id("00000000000000000000000000000000"),None);
  }
  #[test]fn malformed_records_refuse_instead_of_destroying_index(){
   let mut s=Index::default();put(&mut s,(Kind::Maid,2),row(1,"minecraft:overworld"));let bytes=encode(&s.entries);
