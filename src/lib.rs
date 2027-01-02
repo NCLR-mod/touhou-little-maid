@@ -1031,33 +1031,26 @@ impl Hooks for MaidPort {
             let _=host.menu_set_items(event.uuid,event.window,items);return;
           }
           if session.view!=0 {
-            let mut touched=false;
             match (event.mode,index) {
               (0,maid_inventory::BACKPACK) if event.button==0=>{session.view=0;session.selected=None;},
-              (0,maid_inventory::FOLLOW) if session.view==1=>{maid_craft::clear(host,id);touched=true;}
+              (0,maid_inventory::FOLLOW) if session.view==1=>{
+                if !maid_craft::clear(host,id){if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,ui("craft_no_room"));}}
+                session.selected=None;
+              }
               (0,9) if session.view==1=>{
                 match session.entity.level(host).map(|level|maid_craft::take(host,level,id)) {
                   Some(Ok(_))=>{if let Some(player)=host.player(event.uuid){let _=player.action_bar(host,ui("craft_done"));}}
                   Some(Err(()))=>{if let Some(player)=host.player(event.uuid){let _=player.action_bar(host,ui("craft_no_room"));}}
                   None=>{}
                 }
-                touched=true;
+                session.selected=None;
               }
               (0,i) if (0..=1).contains(&event.button)&&((i<9&&(session.view==1||i<3))||(54..90).contains(&i))=>{
                 if host.menu(event.uuid,event.window).is_some(){
                   session.selected=maid_inventory::select_or_move(host,event.uuid,session.entity,session.page,session.bag_page,session.selected,i,session.view,event.button==1);
                 }
-                touched=true;
               }
               _=>{}
-            }
-            if touched && session.view==1 {
-              if let Some(level)=session.entity.level(host) {
-                if let Ok(mut data)=maid_inventory::storage(host,id){
-                  maid_craft::refresh(host,level,&mut data);
-                  let _=maid_inventory::BAG.set(host,Holder::Entity(id),data);
-                }
-              }
             }
             self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(event.uuid,session);
             let items=maid_inventory::items(host,session.entity,event.uuid,session.page,session.bag_page,session.selected,session.view);

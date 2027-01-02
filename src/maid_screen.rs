@@ -339,10 +339,13 @@ const CLEAR_BTN:[f32;4]=[78.,200.,62.,20.];
 fn draw_craft(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
  panel(d,l,[1.,1.,336.,230.]);
  label(d,l,8.,7.,"工作台背包 · 3×3 合成",0xff404040);
- label(d,l,8.,24.,"先点材料、再点格子；点成品取走一份。",0xff606060);
+ draw_device_bag(host,d,l,menu,mouse);
+ let selected=status_int(host,menu,"selected");
+ // Instructions below the two storage rows.
+ label(d,l,8.,75.,"先点材料、再点格子；点成品取走一份。",0xff606060);
  for i in 0..9{
   let r=craft_rect(i);
-  slot(d,l,r,false,l.hit(mouse,r));
+  slot(d,l,r,false,l.hit(mouse,r)||selected==i as i32);
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
  }
  slot(d,l,RESULT,false,l.hit(mouse,RESULT));
@@ -355,7 +358,7 @@ fn draw_craft(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,
  label(d,l,150.,206.,"下方是玩家物品",0xff606060);
  for i in 54..90{
   let Some(r)=slot_rect(i)else{continue};
-  slot(d,l,r,false,l.hit(mouse,r));
+  slot(d,l,r,false,l.hit(mouse,r)||selected==i as i32);
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
  }
 }
@@ -516,13 +519,15 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
   return Flow::Cancel;
  }
  if view!=0 {
-  if matches!(view,2|3)&&(button==0||button==1){
+  if matches!(view,1..=3)&&(button==0||button==1){
    if let Some(i)=device_bag_hit(l,mouse){queue(menu,Action::DeviceBag(i,button==1,view));return Flow::Cancel}
+  }
+  if view==1&&(button==0||button==1){
+   for i in 0..9{if l.hit(mouse,craft_rect(i)){queue(menu,Action::Click(i,button==1));return Flow::Cancel}}
   }
   if button==0 {
    match view {
     1=>{
-     for i in 0..9 {if l.hit(mouse,craft_rect(i)){queue(menu,Action::Click(i,false));return Flow::Cancel}}
      if l.hit(mouse,RESULT){queue(menu,Action::Click(9,false));return Flow::Cancel}
      if l.hit(mouse,CLEAR_BTN){queue(menu,Action::Click(inv::FOLLOW,false));return Flow::Cancel}
     }
@@ -613,7 +618,8 @@ fn config_controls_have_non_overlapping_scaled_hitboxes(){
  assert_eq!(rects.len(),12);
  for (i,r) in &rects{
   for (j,s) in &rects{if i!=j{assert!(!overlaps(*r,*s));}}
-  for other in [OVEN_IN,OVEN_OUT,OVEN_FUEL,TANK_IN,TANK_OUT,TANK_FILL,BACK_BTN]{assert!(!overlaps(*r,other));}
+  for other in [OVEN_IN,OVEN_OUT,OVEN_FUEL,TANK_IN,TANK_OUT,TANK_FILL,BACK_BTN,CLEAR_BTN,RESULT]{assert!(!overlaps(*r,other));}
+  for j in 0..9{assert!(!overlaps(*r,craft_rect(j)));}
   for j in 54..90{assert!(!overlaps(*r,slot_rect(j).unwrap()));}
   for size in [[338.,232.],[700.,500.],[180.,130.]]{
    let l=Layout::new(size);let a=l.r(r[0],r[1],r[2],r[3]);

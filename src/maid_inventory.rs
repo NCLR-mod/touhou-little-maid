@@ -24,12 +24,12 @@ pub const DEVICE_BAG_START:usize=25;
 pub const DEVICE_BAG_COUNT:usize=12;
 pub fn device_bag_slots()->std::ops::Range<usize>{DEVICE_BAG_START..DEVICE_BAG_START+DEVICE_BAG_COUNT}
 fn device_bag_index(view:usize,actual:usize,slot:usize,cap:usize)->Option<usize>{
- if !matches!(view,2|3)||view!=actual||!device_bag_slots().contains(&slot){return None}
+ if !matches!(view,1..=3)||view!=actual||!device_bag_slots().contains(&slot){return None}
  let logical=6+slot-DEVICE_BAG_START;
  (logical<cap).then(||bag_index(logical))
 }
 pub fn device_bag_button(view:usize,right:bool)->Option<u8>{
- match view{2=>Some(u8::from(right)),3=>Some(2+u8::from(right)),_=>None}
+ match view{1=>Some(4+u8::from(right)),2=>Some(u8::from(right)),3=>Some(2+u8::from(right)),_=>None}
 }
 pub fn device_bag_wire(view:usize,mode:i32,slot:usize,button:i32)->Option<bool>{
  if mode!=2||!device_bag_slots().contains(&slot){return None}
@@ -85,7 +85,10 @@ pub fn decode_bag(h:&dyn Host,saved:&Compound)->Result<StackList<ItemResource>,A
   let Tag::Compound(entry)=tag else{return Err(AttachmentError::Decode)};
   let Some(Tag::Int(i))=entry.get(&"Slot".into())else{return Err(AttachmentError::Decode)};
   if !(0..4096).contains(i){return Err(AttachmentError::Decode)}
-  let i=*i as usize;let stack=ItemStack::from_nbt(h,entry).ok_or(AttachmentError::Decode)?;
+  let i=*i as usize;
+  // Legacy crafting result was only a recipe preview, never an owned item.
+  if i==super::maid_craft::OUT{continue}
+  let stack=ItemStack::from_nbt(h,entry).ok_or(AttachmentError::Decode)?;
   if out.len()<=i{out.resize(i+1,None)}
   if out[i].is_some(){return Err(AttachmentError::Decode)}
   out[i]=Some((ItemResource::of(&stack),stack.count()));
@@ -223,6 +226,7 @@ pub fn items(host:&mut dyn ServerHost,e:EntityRef,owner:u128,page:usize,bag_page
    if let Some(m)=super::maid_craft::matched(host,level,&data){out[9]=Some(m.output);}
   }
   for i in 10..42{out[i]=None;}
+  device_bag_snapshot(host,&data,view,&mut out);
   out[BACKPACK]=control(host,"minecraft:crafting_table","craft_back");
   out[FOLLOW]=control(host,"minecraft:barrier","craft_clear");
   out[STAND_SLOT]=None;out[SIT]=None;out[VOICE]=None;
@@ -352,7 +356,7 @@ fn accepts(host:&dyn Host,slot:&Slot,stack:&ItemStack)->bool{
  stack.count()<=max
 }
 fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
- index!=BACKPACK || !(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some))
+ index!=BACKPACK || (!(BASE_BAG..MAX_BAG).map(bag_index).any(|i|data.get(i).is_some_and(Option::is_some)) && !(super::maid_craft::GRID..super::maid_craft::OUT).any(|i|data.get(i).is_some_and(Option::is_some)))
 }
 /// Click-to-select and click-to-place. All actual item movement happens on the server.
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
@@ -402,7 +406,7 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,e:EntityRef,page:usize,
    super::maid_oven::input_changed(h,id,b.as_ref(),new_b.as_ref()).map_err(|_|())?;
   }
   if matches!(src,Slot::Bag(_))||matches!(dst,Slot::Bag(_)){
-   if matches!(view,2|3){BAG.set_device_contents(h,Holder::Entity(id),&data).map_err(|_|())?;}
+   if matches!(view,1..=3){BAG.set_device_contents(h,Holder::Entity(id),&data).map_err(|_|())?;}
    else{BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;}
   }
   Ok::<(),()>(())
@@ -1422,6 +1426,11 @@ fn insert_local<R:Clone>(data:&mut Vec<Option<(R,u32)>>,cap:usize,resource:&R,co
  }
  left
 }
+// Craft output and returned ingredients use the same component-aware stack limits.
+pub(crate) fn insert_craft_stack(host:&dyn Host,data:&mut StackList<ItemResource>,cap:usize,stack:&ItemStack)->bool{
+ let resource=ItemResource::of(stack);
+ insert_local(data,cap,&resource,stack.count(),stack_limit(host,stack),|r|r.matches(stack))==0
+}
 fn plan_exchange<R:Clone>(data:&[Option<(R,u32)>],cap:usize,resource:&R,count:u32,max:u32,compatible:impl Fn(&R)->bool,cost:Option<usize>)->Option<Vec<Option<(R,u32)>>>{
  // Match original honey task: simulate output insertion BEFORE consuming a
  // bottle. A full bag does not collect, even if the bottle could free a slot.
@@ -1435,7 +1444,7 @@ fn plan_exchange<R:Clone>(data:&[Option<(R,u32)>],cap:usize,resource:&R,count:u3
  }
  Some(next)
 }
-fn stack_limit(host:&dyn Host,stack:&ItemStack)->u32{
+pub(crate) fn stack_limit(host:&dyn Host,stack:&ItemStack)->u32{
  let resource=ItemResource::of(stack);
  match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){
   Some(Tag::Int(n))=>n.clamp(1,64) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64).clamp(1,64)
@@ -1638,7 +1647,7 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
 
 #[test]fn original_device_bag_mapping_and_wire_isolated(){
  assert_eq!(device_bag_slots().collect::<Vec<_>>(),(25..37).collect::<Vec<_>>());
- for v in [2,3]{
+ for v in [1,2,3]{
   for (i,j) in device_bag_slots().zip(6..18){
    assert_eq!(device_bag_index(v,v,i,18),Some(j));
    assert_eq!(device_bag_index(v,5-v,i,27),None);
@@ -1647,7 +1656,7 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
     let button=i32::from(device_bag_button(v,right).unwrap());
     assert_eq!(device_bag_wire(v,2,i,button),Some(right));
     assert_eq!(device_bag_wire(5-v,2,i,button),None);
-    for other in [0,1,4,5]{assert_eq!(device_bag_wire(other,2,i,button),None);}
+    for other in [0,1,2,3,4,5].into_iter().filter(|&other|other!=v){assert_eq!(device_bag_wire(other,2,i,button),None);}
     assert_eq!(device_bag_wire(v,0,i,button),None);
     assert!(super::maid_board::cell_from_wire(i,button).is_none());
    }
@@ -1661,16 +1670,16 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
 #[test]fn device_bag_actual_native_storage_and_transfer(){
  use mod_api::prelude::{ItemsHost,EntitiesHost};
  let mut h=mod_api::testing::FakeHost::new();
- let ids=["minecraft:stone","touhou_little_maid:furnace_backpack","touhou_little_maid:tank_backpack"].map(|s|Identifier::parse_namespaced(s).unwrap());
+ let ids=["minecraft:stone","touhou_little_maid:furnace_backpack","touhou_little_maid:tank_backpack","touhou_little_maid:crafting_table_backpack"].map(|s|Identifier::parse_namespaced(s).unwrap());
  h.registries.resolve_items(ids.clone()).unwrap();
- let [stone,furnace,tank]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+ let [stone,furnace,tank,craft]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
  h.join(1,10);h.level.entity(20,"minecraft:wandering_trader");
  let e=h.entity(20).unwrap();let holder=Holder::Entity(20);
  assert_eq!(capacity(&h,&furnace),27);assert_eq!(capacity(&h,&tank),18);
- for (view,pack) in [(2,&furnace),(3,&tank)]{
+ for (view,pack) in [(1,&craft),(2,&furnace),(3,&tank)]{
   let mut data=vec![None;PACK_INDEX+1];
   data[PACK_INDEX]=Some((ItemResource::of(pack),1));
-  data[18]=if view==2{Some((ItemResource::of(&stone),7))}else{None};
+  data[18]=if view!=3{Some((ItemResource::of(&stone),7))}else{None};
   data[6]=Some((ItemResource::of(&stone),4));
   data[17]=Some((ItemResource::of(&stone),2));
   let encoded=encode_bag(&h,&data).unwrap();RAW_BAG.set(&mut h.attachments,holder,encoded).unwrap();
@@ -1687,12 +1696,29 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
   assert_eq!(select_or_move(&mut h,1,e,0,0,Some(25),36,view,true),Some(25));
   let saved=storage(&mut h,20).unwrap();
   assert_eq!(peek(&saved,6).unwrap().count(),3);assert_eq!(peek(&saved,17).unwrap().count(),3);
-  assert_eq!(peek(&saved,18).as_ref().map(ItemStack::count),if view==2{Some(7)}else{None});
+  assert_eq!(peek(&saved,18).as_ref().map(ItemStack::count),if view!=3{Some(7)}else{None});
   assert_eq!(select_or_move(&mut h,1,e,0,0,Some(25),36,view,false),None);
   let saved=storage(&mut h,20).unwrap();assert!(peek(&saved,6).is_none());assert_eq!(peek(&saved,17).unwrap().count(),6);
   // Mismatched special page cannot alter the real inventory.
   assert_eq!(select_or_move(&mut h,1,e,0,0,Some(36),25,5-view,false),Some(36));
   assert_eq!(peek(&storage(&mut h,20).unwrap(),17).unwrap().count(),6);
+  if view==1{
+   // Transfer a genuine stored ingredient to the real crafting grid and
+   // return it through the same attachment transaction; no synthetic output.
+   assert_eq!(select_or_move(&mut h,1,e,0,0,Some(36),0,view,true),Some(36));
+   let saved=storage(&mut h,20).unwrap();
+   assert_eq!(peek(&saved,17).unwrap().count(),5);
+   assert_eq!(peek(&saved,super::maid_craft::GRID).unwrap().count(),1);
+   assert!(peek(&saved,super::maid_craft::OUT).is_none());
+   // A nonempty grid alone must also block backpack takeoff.
+   let mut grid_only=vec![None;super::maid_craft::OUT+1];
+   grid_only[super::maid_craft::GRID]=Some((ItemResource::of(&stone),1));
+   assert!(!may_remove(&grid_only,BACKPACK));
+   assert_eq!(select_or_move(&mut h,1,e,0,0,Some(0),36,view,false),None);
+   let saved=storage(&mut h,20).unwrap();
+   assert_eq!(peek(&saved,17).unwrap().count(),6);
+   assert!(peek(&saved,super::maid_craft::GRID).is_none());
+  }
   // The SDK FakeHost does not implement native player_inventory_slots
   // or the direct player setter. Verify actual slot routing here; the
   // existing production player transfer implementation is unchanged.
