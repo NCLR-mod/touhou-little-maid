@@ -364,7 +364,7 @@ fn toggle_wait(host:&mut dyn ServerHost,entity:EntityRef,player:PlayerRef) {
     let _=player.action_bar(host,ui(if wait {"wait_feedback"} else {"follow_feedback"}));
 }
 #[derive(Clone,Copy)]
-struct MaidMenu { window:i32, entity:EntityRef, page:usize, bag_page:usize, selected:Option<usize>, view:usize }
+struct MaidMenu { window:i32, entity:EntityRef, entity_uuid:Option<u128>, page:usize, bag_page:usize, selected:Option<usize>, view:usize }
 #[derive(Default)]
 struct MaidPort {
     heart: OnceLock<ParticleKey>,
@@ -1032,7 +1032,9 @@ impl Hooks for MaidPort {
           }
           if session.view!=0 {
             match (event.mode,index) {
-              (0,maid_inventory::BACKPACK) if event.button==0=>{session.view=0;session.selected=None;},
+              (0,maid_inventory::BACKPACK) if event.button==0=>{
+                refund_menu_craft_grid(host,event.uuid,session);session.view=0;session.selected=None;
+              },
               (0,maid_inventory::FOLLOW) if session.view==1=>{
                 if !maid_craft::clear(host,id){if let Some(p)=host.player(event.uuid){let _=p.action_bar(host,ui("craft_no_room"));}}
                 session.selected=None;
@@ -1227,9 +1229,11 @@ impl Hooks for MaidPort {
     }
     fn screen_mouse_scrolled_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseScrolledPreEvent<'_>)->Flow{if maid_beacon_ui::active(host)||fox_scroll_ui::active(host){Flow::Cancel}else{maid_screen::scroll(host,event)}}
     fn screen_closing(&self,h:&dyn ClientHost,_:&mut ScreenClosingEvent<'_>){if fox_scroll_ui::active(h){fox_scroll_ui::reset_client();}if maid_beacon_ui::active(h){maid_beacon_ui::reset_client();}maid_screen::clear();}
-    fn menu_closed(&self,_:&mut dyn ServerHost,event:&mut MenuClosedEvent) {
-        let mut menus=self.menus.lock().unwrap_or_else(|e|e.into_inner());
-        if menus.get(&event.uuid).is_some_and(|s|s.window==event.window){menus.remove(&event.uuid);}
+    fn menu_closed(&self,host:&mut dyn ServerHost,event:&mut MenuClosedEvent) {
+        // The native menu may already be closed. Match the exact recorded
+        // window, release the lock, then act only on the same live UUID.
+        let session=take_closed_maid_menu(&self.menus,event.uuid,event.window);
+        if let Some(session)=session{refund_menu_craft_grid(host,event.uuid,session);}
     }
     fn entity_interact(&self, mut side: HostSide<'_>,event:&mut EntityInteractEvent<'_>)->Option<InteractionResult>{
         let id=u32::try_from(event.entity).unwrap_or(u32::MAX);
@@ -1295,8 +1299,9 @@ impl Hooks for MaidPort {
                     if let Some(mob)=host.mob(entity){mob.stop(host);}
                     let items=maid_inventory::items(host,entity,player.uuid(),0,0,None,0);
                     let title=Text::translate("nclr.touhou_little_maid.management",vec![Text::literal(id.to_string())]);
+                    let entity_uuid=entity.uuid(host).filter(|&u|u!=0);
                     if let Ok(Some(window))=host.open_menu(player.uuid(),maid_inventory::ROWS,title,items,MenuReplace::CloseFirst){
-                        self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(owner,MaidMenu{window,entity,page:0,bag_page:0,selected:None,view:0});
+                        self.menus.lock().unwrap_or_else(|e|e.into_inner()).insert(owner,MaidMenu{window,entity,entity_uuid,page:0,bag_page:0,selected:None,view:0});
                     } else { let _=player.action_bar(host,ui("menu_unavailable")); }
                 }
                 return Some(InteractionResult::SuccessServer);
@@ -1392,9 +1397,28 @@ fn sweeping_ratio(host:&mut dyn ServerHost,maid:EntityRef)->Option<f32> {
  Some(level as f32/(level as f32+1.))
 }
 
+fn take_closed_maid_menu(menus:&Mutex<HashMap<u128,MaidMenu>>,uuid:u128,window:i32)->Option<MaidMenu>{
+    let mut menus=menus.lock().unwrap_or_else(|e|e.into_inner());
+    if menus.get(&uuid).is_some_and(|s|s.window==window){menus.remove(&uuid)}else{None}
+}
+fn refund_menu_craft_grid(host:&mut dyn ServerHost,uuid:u128,session:MaidMenu){
+    // Only the owner of the exact living maid from this view may receive
+    // the stored grid. Stale close, replaced entity, death, disconnected
+    // player or an unsupported native inventory leaves all items in BAG.
+    if session.view!=1{return}
+    let Some(expected)=session.entity_uuid else{return};
+    let Some(e)=host.entity(session.entity.id()).filter(|&v|v==session.entity)else{return};
+    if e.uuid(host)!=Some(expected)||host.living(e).and_then(|l|l.alive(host))!=Some(true)||owner_id(host,e.id())!=Some(uuid){return}
+    let Some(p)=host.player(uuid)else{return};
+    if p.entity().level(host).is_none_or(|l|e.level(host)!=Some(l))||host.living(p.entity()).and_then(|l|l.alive(host))!=Some(true){return}
+    if maid_inventory::refund_craft_grid(host,uuid,e.id())!=Some(true){
+        let _=p.action_bar(host,Text::literal("合成材料未完全退回，剩余物品仍保存在女仆合成格"));
+    }
+}
 fn valid_menu(host:&mut dyn ServerHost,uuid:u128,session:MaidMenu)->bool {
     host.menu(uuid,session.window).is_some() &&
     host.entity(session.entity.id())==Some(session.entity) &&
+    session.entity_uuid.is_none_or(|expected|session.entity.uuid(host)==Some(expected)) &&
     host.living(session.entity).and_then(|l|l.alive(host))==Some(true) &&
     owner_id(host,session.entity.id())==Some(uuid) &&
     host.player(uuid).and_then(|p|p.within_entity_reach(host,session.entity,EntityReach::Container))==Some(true)
@@ -1550,4 +1574,28 @@ fn is_taming_item(host: &dyn Host, stack: &ItemStack) -> bool {
         "kawaiidishes:piece_of_cheesecake" |
         "kawaiidishes:piece_of_chocolate_cheesecake" |
         "kawaiidishes:piece_of_honey_cheesecake")
+}
+
+#[cfg(test)]
+mod craft_close_session_tests{
+ use super::*;
+ use mod_api::prelude::EntitiesHost;
+ #[test]fn close_matches_exact_owner_window_and_consumes_session_once(){
+  let mut h=mod_api::testing::FakeHost::new();
+  h.level.entity(20,"minecraft:wandering_trader");
+  h.level.entity(21,"minecraft:wandering_trader");
+  let maid=h.entity(20).unwrap();let other=h.entity(21).unwrap();
+  let session=MaidMenu{window:8,entity:maid,entity_uuid:Some(100),page:0,bag_page:0,selected:None,view:1};
+  let next=MaidMenu{window:9,entity:other,entity_uuid:Some(101),view:1,..session};
+  let menus=Mutex::new(HashMap::from([(1,session),(2,next)]));
+  assert!(take_closed_maid_menu(&menus,1,7).is_none());
+  assert!(take_closed_maid_menu(&menus,3,8).is_none());
+  assert_eq!(menus.lock().unwrap().len(),2);
+  let closed=take_closed_maid_menu(&menus,1,8).unwrap();
+  assert_eq!(closed.entity_uuid,Some(100));assert_eq!(closed.view,1);
+  assert!(take_closed_maid_menu(&menus,1,8).is_none());
+  assert!(take_closed_maid_menu(&menus,2,8).is_none());
+  assert_eq!(take_closed_maid_menu(&menus,2,9).unwrap().entity_uuid,Some(101));
+  assert!(menus.lock().unwrap().is_empty());
+ }
 }

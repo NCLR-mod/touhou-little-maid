@@ -313,6 +313,73 @@ fn player_slot(h:&dyn ServerHost,uuid:u128,slot:i32)->Option<ItemStack>{
  if !(0..36).contains(&slot){return None}
  h.player(uuid)?.inventory_slots(h)?.into_iter().find(|(i,_)|*i==slot as u32).map(|(_,s)|s)
 }
+// Capture actual native player inventory, not the menu's mirrored slots.
+fn refund_player_snapshot(h:&dyn ServerHost,uuid:u128)->Option<Vec<Option<ItemStack>>>{
+ let mut v=vec![None;36];
+ for (n,stack) in h.player(uuid)?.inventory_slots(h)?{
+  if n>=36{continue}
+  if v[n as usize].is_some(){return None}
+  v[n as usize]=Some(stack);
+ }
+ Some(v)
+}
+fn same_inventory(a:&[Option<ItemStack>],b:&[Option<ItemStack>])->bool{
+ a.len()==b.len()&&a.iter().zip(b).all(|(a,b)|same(a,b))
+}
+// Pure component-aware merge plan: return as much as fits, retain every
+// remainder in its original crafting grid cell. No output preview is used.
+fn plan_craft_refund(h:&dyn Host,data:&StackList<ItemResource>,player:&[Option<ItemStack>])->Option<(StackList<ItemResource>,Vec<Option<ItemStack>>,u32)>{
+ if player.len()!=36{return None}
+ let mut next=data.clone();let mut slots=player.to_vec();let mut moved=0u32;
+ for i in super::maid_craft::GRID..super::maid_craft::OUT{
+  let Some(stack)=peek(data,i)else{continue};
+  let resource=ItemResource::of(&stack);let max=stack_limit(h,&stack);
+  let counts:Vec<_>=slots.iter().map(|prev|(match prev{
+   None=>Some(0),Some(p) if resource.matches(p)=>Some(p.count()),_=>None
+  },max)).collect();
+  let plan=quick_plan(stack.count(),&counts);
+  let mut left=stack.count();
+  for (j,n) in plan{
+   let total=slots[j].as_ref().map_or(0,ItemStack::count).checked_add(n)?;
+   slots[j]=Some(with_count(&stack,total)?);left=left.checked_sub(n)?;moved=moved.checked_add(n)?;
+  }
+  if left!=stack.count(){
+   next[i]=with_count(&stack,left).map(|s|(ItemResource::of(&s),left));
+  }
+ }
+ Some((next,slots,moved))
+}
+// Exact additive insertions (same strict native path as quick_move) and
+// authoritative RAW_BAG write share one journal. On any stale/unknown slot
+// or refused insertion roll back every change. Never drop unreturned items.
+pub(crate) fn refund_craft_grid(h:&mut dyn ServerHost,uuid:u128,id:u32)->Option<bool>{
+ let before=storage(h,id).ok()?;
+ if device_from_bag(h,&before)!=1{return None}
+ let has_grid=|data:&StackList<ItemResource>|(super::maid_craft::GRID..super::maid_craft::OUT).any(|i|peek(data,i).is_some());
+ if !has_grid(&before){return Some(true)}
+ let previous=refund_player_snapshot(h,uuid)?;
+ let (next,slots,moved)=plan_craft_refund(h,&before,&previous)?;
+ let all=!has_grid(&next);
+ if moved==0{return Some(false)}
+ h.transaction(|h,tx|{
+  if !storage_unchanged(&storage(h,id).map_err(|_|())?,&before){return Err(())}
+  if !same_inventory(&refund_player_snapshot(h,uuid).ok_or(())?,&previous){return Err(())}
+  for (i,(old,new)) in previous.iter().zip(&slots).enumerate(){
+   if same(old,new){continue}
+   let stack=new.as_ref().ok_or(())?;
+   let resource=ItemResource::of(stack);
+   if old.as_ref().is_some_and(|old|!resource.matches(old)){return Err(())}
+   let add=stack.count().checked_sub(old.as_ref().map_or(0,ItemStack::count)).ok_or(())?;
+   if add==0{return Err(())}
+   let place=ItemPlace::Strict(Box::new(ItemPlace::PlayerSlot{player:uuid,slot:i as i32}));
+   if place.insert(h,tx,&resource,add)!=add{return Err(())}
+   if !same(&player_slot(h,uuid,i as i32),new){return Err(())}
+  }
+  BAG.set_device_contents(h,Holder::Entity(id),&next).map_err(|_|())?;
+  Ok::<(),()>(())
+ }).ok()?;
+ Some(all)
+}
 fn with_count(s:&ItemStack,n:u32)->Option<ItemStack>{if n==0{return None}let mut s=s.clone();s.set_count(n).ok()?;Some(s)}
 fn armor_slot(host:&dyn Host,stack:&ItemStack)->Option<EquipmentSlot>{
  let id=stack.item().id(host);
@@ -1728,5 +1795,57 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
   assert!(matches!(slot(1,20,23,capacity(&h,pack),false,0,0,10,0,0),Some(Slot::Bag(17))));
   let saved=storage(&mut h,20).unwrap();
   assert_eq!(decode_bag(&h,&encode_bag(&h,&saved).unwrap()).unwrap(),saved);
+ }
+}
+
+#[cfg(test)]
+mod craft_refund_tests{
+ use super::*;
+ use mod_api::prelude::ItemsHost;
+ fn fixture()->(mod_api::testing::FakeHost,ItemStack,ItemStack){
+  let mut h=mod_api::testing::FakeHost::new();
+  let ids=["minecraft:stone","minecraft:bucket"].map(|s|Identifier::parse_namespaced(s).unwrap());
+  h.registries.resolve_items(ids.clone()).unwrap();
+  let [stone,bucket]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+  (h,stone,bucket)
+ }
+ #[test]fn refund_merges_exact_components_and_preserves_unrelated_slots(){
+  let (h,stone,bucket)=fixture();let mut data=vec![None;crate::maid_craft::OUT+1];
+  let start=crate::maid_craft::GRID;
+  data[0]=Some((ItemResource::of(&bucket),2));
+  data[start]=Some((ItemResource::of(&stone),5));
+  data[start+3]=Some((ItemResource::of(&bucket),1));
+  let mut player=vec![None;36];player[0]=with_count(&stone,62);
+  let (after,slots,moved)=plan_craft_refund(&h,&data,&player).unwrap();
+  assert_eq!(moved,6);assert_eq!(slots[0].as_ref().unwrap().count(),64);
+  assert_eq!(slots[1].as_ref().unwrap().count(),3);
+  assert_eq!(slots[2].as_ref().unwrap().item(),bucket.item());
+  assert_eq!(peek(&after,0).unwrap().count(),2);
+  assert!(after[start..crate::maid_craft::OUT].iter().all(Option::is_none));
+  assert_eq!(peek(&data,start).unwrap().count(),5);assert!(player[1].is_none());
+ }
+ #[test]fn refund_partial_and_full_inventory_keeps_original_grid(){
+  let (h,stone,bucket)=fixture();let mut data=vec![None;crate::maid_craft::OUT+1];
+  let start=crate::maid_craft::GRID;
+  data[start]=Some((ItemResource::of(&stone),5));
+  data[start+1]=Some((ItemResource::of(&bucket),1));
+  let mut player=vec![with_count(&stone,64);36];player[35]=with_count(&stone,62);
+  let (after,slots,moved)=plan_craft_refund(&h,&data,&player).unwrap();
+  assert_eq!(moved,2);assert_eq!(slots[35].as_ref().unwrap().count(),64);
+  assert_eq!(peek(&after,start).unwrap().count(),3);
+  assert_eq!(peek(&after,start+1).unwrap().item(),bucket.item());
+  let (unchanged,same,moved)=plan_craft_refund(&h,&after,&slots).unwrap();
+  assert_eq!(moved,0);assert!(storage_unchanged(&after,&unchanged));assert!(same_inventory(&same,&slots));
+  assert!(plan_craft_refund(&h,&data,&player[..35]).is_none());
+ }
+ #[test]fn refund_different_components_do_not_merge(){
+  let (h,stone,_)=fixture();let mut named=stone.clone();
+  let custom:Compound=[("label".into(),Tag::String("original".into()))].into();
+  named.set_components([("minecraft:custom_data".into(),Tag::Compound(custom))].into()).unwrap();
+  let mut data=vec![None;crate::maid_craft::OUT+1];data[crate::maid_craft::GRID]=Some((ItemResource::of(&named),2));
+  let mut player=vec![None;36];player[0]=with_count(&stone,1);
+  let (_,slots,moved)=plan_craft_refund(&h,&data,&player).unwrap();
+  assert_eq!(moved,2);assert_eq!(slots[0].as_ref().unwrap().count(),1);
+  assert!(ItemResource::of(&named).matches(slots[1].as_ref().unwrap()));
  }
 }
