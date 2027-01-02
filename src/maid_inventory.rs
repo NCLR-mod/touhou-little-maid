@@ -680,16 +680,107 @@ pub fn deposit_held(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bo
  let _=p.action_bar(h,Text::literal(if result.is_ok(){format!("已存入女仆背包 {moved} 个物品")}else{"存入失败，物品未扣除".into()}));
  if result.is_err(){super::log::slog(h,"maid held deposit transaction refused");}true
 }
+// Ordinary backpack interaction from HandleBackpackEvent / IMaidBackpack.
+// Device backpacks retain their separate stateful takeoff path until their
+// original data transfer is implemented. Never erase an existing device.
+fn ordinary_pack(h:&dyn Host,s:&ItemStack)->bool{
+ matches!(s.item().id(h).as_str(),"touhou_little_maid:maid_backpack_small"|"touhou_little_maid:maid_backpack_middle"|"touhou_little_maid:maid_backpack_big")
+}
+#[derive(Default)]
+struct PackDelay{maid:std::collections::HashMap<u128,u8>,player:std::collections::HashMap<(u128,bool),u8>}
+impl PackDelay{
+ fn blocked(&self,maid:u128,player:u128,shears:bool)->bool{
+  self.maid.contains_key(&maid)||self.player.contains_key(&(player,shears))
+ }
+ fn start(&mut self,maid:u128,player:u128,shears:bool){self.maid.insert(maid,20);self.player.insert((player,shears),20);}
+ fn tick(&mut self){self.maid.retain(|_,n|{*n=n.saturating_sub(1);*n>0});self.player.retain(|_,n|{*n=n.saturating_sub(1);*n>0});}
+}
+static PACK_DELAY:std::sync::LazyLock<std::sync::Mutex<PackDelay>>=std::sync::LazyLock::new(||std::sync::Mutex::new(PackDelay::default()));
+pub fn tick_pack_delay(){PACK_DELAY.lock().unwrap_or_else(|e|e.into_inner()).tick();}
+pub fn reset_pack_delay(){*PACK_DELAY.lock().unwrap_or_else(|e|e.into_inner())=PackDelay::default();}
+// The source drops excess cells on a capacity decrease. In this port the
+// old pack + every excess cell must fit in the authoritative player inventory;
+// if not, refuse the entire exchange, leaving both inventories untouched.
+fn plan_pack_exchange(h:&dyn Host,data:&StackList<ItemResource>,incoming:Option<&ItemStack>,player:&[Option<ItemStack>])->Option<(StackList<ItemResource>,Vec<Option<ItemStack>>)>{
+ if player.len()!=36{return None}
+ let old=peek(data,PACK_INDEX)?;
+ if old.count()!=1||!ordinary_pack(h,&old)||incoming.is_some_and(|s|!ordinary_pack(h,s)||s.item()==old.item()){return None}
+ if data.iter().enumerate().any(|(i,v)|i>=200&&v.is_some()){return None}
+ let cap=incoming.map_or(BASE_BAG,|s|storage_capacity(h,s));
+ let mut next=data.clone();let mut slots=player.to_vec();
+ let mut returns=vec![old];
+ for i in (cap..MAX_BAG).map(bag_index){if let Some(stack)=peek(data,i){returns.push(stack);next[i]=None;}}
+ for stack in returns{
+  let resource=ItemResource::of(&stack);let limit=stack_limit(h,&stack);
+  let counts:Vec<_>=slots.iter().map(|p|(match p{None=>Some(0),Some(p) if resource.matches(p)=>Some(p.count()),_=>None},limit)).collect();
+  let plan=quick_plan(stack.count(),&counts);
+  if plan.iter().map(|(_,n)|*n).sum::<u32>()!=stack.count(){return None}
+  for (i,n) in plan{
+   slots[i]=Some(with_count(&stack,slots[i].as_ref().map_or(0,ItemStack::count).checked_add(n)?)?);
+  }
+ }
+ next[PACK_INDEX]=incoming.map(|s|(ItemResource::of(s),1));
+ Some((next,slots))
+}
 pub fn equip_pack(host:&mut dyn ServerHost,e:EntityRef,player:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:player.uuid(),hand};
  let Some(stack)=place.stack(host)else{return false};
- if capacity(host,&stack)==0{return false}
- let Ok(mut data)=storage(host,e.id())else{return false};
- if peek(&data,PACK_INDEX).is_some(){let _=player.action_bar(host,ui("pack_occupied"));return true;}
- let resource=ItemResource::of(&stack);if data.len()<37{data.resize(37,None);}data[PACK_INDEX]=Some((resource.clone(),1));
- let creative=player.has_infinite_materials(host)==Some(true);
- if host.transaction(|h,tx|{if !creative&&place.extract(h,tx,&resource,1)!=1{return Err(())}BAG.set(h,Holder::Entity(e.id()),data).map_err(|_|())}).is_ok(){
-    e.play_sound(host,"minecraft:item.armor.equip_leather",1.,1.);let _=player.action_bar(host,ui("pack_equipped"));
+ let shears=stack.item().id(host)=="minecraft:shears";
+ if !shears&&capacity(host,&stack)==0{return false}
+ let Ok(data)=storage(host,e.id())else{return false};
+ let old=peek(&data,PACK_INDEX);
+ if shears&&old.is_none(){return false}
+ if let Some(old)=old.as_ref(){
+  if !ordinary_pack(host,old)||(!shears&&!ordinary_pack(host,&stack)){
+   let _=player.action_bar(host,ui("pack_occupied"));return true
+  }
+  if !shears&&old.item()==stack.item(){return true}
+ }
+ let Some(uuid)=e.uuid(host).filter(|u|*u!=0)else{return true};
+ let Some(level)=e.level(host).filter(|l|Some(*l)==player.level(host))else{return true};
+ let who=player.uuid();
+ if PACK_DELAY.lock().unwrap_or_else(|e|e.into_inner()).blocked(uuid,who,shears){return true}
+ let Some(creative)=player.has_infinite_materials(host)else{return true};
+ let resource=ItemResource::of(&stack);
+ let result=host.transaction(|h,tx|{
+  if h.entity(e.id())!=Some(e)||e.uuid(h)!=Some(uuid)||e.level(h)!=Some(level)||h.player(who).and_then(|p|p.level(h))!=Some(level)||super::owner_id(h,e.id())!=Some(who){return Err(())}
+  if !storage_unchanged(&storage(h,e.id()).map_err(|_|())?,&data)||!same(&place.stack(h),&Some(stack.clone())){return Err(())}
+  let next_hand=if creative{Some(stack.clone())}else if shears{
+   if stack.count()!=1{return Err(())}
+   stack.hurt_and_break(h,level,1,None).map_err(|_|())?
+  }else{with_count(&stack,stack.count()-1)};
+  if !same(&Some(stack.clone()),&next_hand){
+   if shears{write(h,tx,&mut Vec::new(),&Slot::Place(place.clone()),&Some(stack.clone()),&next_hand)?;}
+   else if ItemPlace::Strict(Box::new(place.clone())).extract(h,tx,&resource,1)!=1||!same(&place.stack(h),&next_hand){return Err(())}
+  }
+  let incoming=(!shears).then_some(&stack);
+  let next=if old.is_some(){
+   let previous=refund_player_snapshot(h,who).ok_or(())?;
+   let (next,slots)=plan_pack_exchange(h,&data,incoming,&previous).ok_or(())?;
+   for (i,(old,new)) in previous.iter().zip(&slots).enumerate(){
+    if same(old,new){continue}
+    let s=new.as_ref().ok_or(())?;let resource=ItemResource::of(s);
+    if old.as_ref().is_some_and(|o|!resource.matches(o)){return Err(())}
+    let add=s.count().checked_sub(old.as_ref().map_or(0,ItemStack::count)).ok_or(())?;
+    if add==0||!same(&player_slot(h,who,i as i32),old){return Err(())}
+    let dest=ItemPlace::Strict(Box::new(ItemPlace::PlayerSlot{player:who,slot:i as i32}));
+    if dest.insert(h,tx,&resource,add)!=add||!same(&player_slot(h,who,i as i32),new){return Err(())}
+   }
+   next
+  }else{
+   let mut next=data.clone();if next.len()<=PACK_INDEX{next.resize(PACK_INDEX+1,None)}
+   next[PACK_INDEX]=Some((resource.clone(),1));next
+  };
+  BAG.set(h,Holder::Entity(e.id()),next).map_err(|_|())?;
+  Ok::<(),()>(())
+ });
+ if result.is_ok(){
+  PACK_DELAY.lock().unwrap_or_else(|e|e.into_inner()).start(uuid,who,shears);
+  e.play_sound(host,"minecraft:entity.horse.saddle",0.5,1.);
+  let _=player.action_bar(host,if shears{Text::translate("overlay.touhou_little_maid.remove_backpack.tips",vec![])}else{ui("pack_equipped")});
+ }else{
+  let _=player.action_bar(host,ui("transfer_failed"));
+  super::log::slog(host,"maid backpack exchange refused; no inventory changes");
  }
  true
 }
@@ -1847,5 +1938,48 @@ mod craft_refund_tests{
   let (_,slots,moved)=plan_craft_refund(&h,&data,&player).unwrap();
   assert_eq!(moved,2);assert_eq!(slots[0].as_ref().unwrap().count(),1);
   assert!(ItemResource::of(&named).matches(slots[1].as_ref().unwrap()));
+ }
+}
+
+#[cfg(test)]
+mod pack_exchange_tests{
+ use super::*;
+ use mod_api::prelude::ItemsHost;
+ fn fixture()->(mod_api::testing::FakeHost,[ItemStack;5]){
+  let mut h=mod_api::testing::FakeHost::new();
+  let ids=["touhou_little_maid:maid_backpack_small","touhou_little_maid:maid_backpack_middle","touhou_little_maid:maid_backpack_big","minecraft:stone","touhou_little_maid:tank_backpack"].map(|s|Identifier::parse_namespaced(s).unwrap());
+  h.registries.resolve_items(ids.clone()).unwrap();
+  let stacks=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+  (h,stacks)
+ }
+ fn bag(old:&ItemStack)->StackList<ItemResource>{let mut d=vec![None;EXTRA_BAG_START+9];d[PACK_INDEX]=Some((ItemResource::of(old),1));d}
+ #[test]fn upgrade_preserves_all_old_bag_and_returns_pack(){
+  let (h,[small,_,big,stone,_])=fixture();let mut d=bag(&small);
+  d[20]=Some((ItemResource::of(&stone),5));d[BAUBLE_INDEX]=Some((ItemResource::of(&stone),1));
+  let (n,p)=plan_pack_exchange(&h,&d,Some(&big),&vec![None;36]).unwrap();
+  assert!(ItemResource::of(&big).matches(&peek(&n,PACK_INDEX).unwrap()));assert_eq!(peek(&n,20).unwrap().count(),5);assert_eq!(peek(&n,BAUBLE_INDEX).unwrap().count(),1);
+  assert!(ItemResource::of(&small).matches(p[0].as_ref().unwrap()));
+ }
+ #[test]fn downgrade_returns_excess_including_legacy_extra_cells(){
+  let (h,[small,_,big,stone,_])=fixture();let mut d=bag(&big);
+  d[20]=Some((ItemResource::of(&stone),2));d[21]=Some((ItemResource::of(&stone),4));d[108]=Some((ItemResource::of(&stone),5));
+  let mut p=vec![None;36];p[4]=with_count(&stone,60);
+  let (n,p)=plan_pack_exchange(&h,&d,Some(&small),&p).unwrap();
+  assert_eq!(peek(&n,20).unwrap().count(),2);assert!(n[21].is_none()&&n[108].is_none());
+  assert_eq!(p[4].as_ref().unwrap().count(),64);assert_eq!(p[1].as_ref().unwrap().count(),5);
+  assert!(ItemResource::of(&big).matches(p[0].as_ref().unwrap()));
+ }
+ #[test]fn shears_returns_pack_and_every_excess_or_refuses_without_loss(){
+  let (h,[small,_,big,stone,tank])=fixture();let mut d=bag(&big);d[9]=Some((ItemResource::of(&stone),3));d[8]=Some((ItemResource::of(&stone),4));
+  let (n,p)=plan_pack_exchange(&h,&d,None,&vec![None;36]).unwrap();
+  assert!(n[PACK_INDEX].is_none()&&n[9].is_none());assert_eq!(peek(&n,8).unwrap().count(),4);assert_eq!(p[1].as_ref().unwrap().count(),3);
+  assert!(plan_pack_exchange(&h,&d,None,&vec![with_count(&stone,64);36]).is_none());assert_eq!(peek(&d,9).unwrap().count(),3);
+  assert!(plan_pack_exchange(&h,&bag(&tank),Some(&small),&vec![None;36]).is_none());
+  assert!(plan_pack_exchange(&h,&d,Some(&big),&vec![None;36]).is_none());
+  d.resize(201,None);d[200]=Some((ItemResource::of(&stone),1));assert!(plan_pack_exchange(&h,&d,None,&vec![None;36]).is_none());
+ }
+ #[test]fn maid_and_player_pack_cooldowns_expire_at_twenty_ticks(){
+  let mut d=PackDelay::default();d.start(1,2,false);assert!(d.blocked(1,3,true));assert!(d.blocked(3,2,false));assert!(!d.blocked(3,2,true));
+  for _ in 0..19{d.tick()}assert!(d.blocked(1,2,false));d.tick();assert!(!d.blocked(1,2,false));assert!(d.maid.is_empty()&&d.player.is_empty());
  }
 }
