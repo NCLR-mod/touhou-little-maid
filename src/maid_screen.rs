@@ -398,28 +398,52 @@ fn draw_oven(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,m
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
  }
 }
+
+// Crop the exact original tank panel below the unrelated extra bag slots.
+// The source's bucket slots and graduated glass gauge keep their proportions.
+const TANK_ATLAS:&str="touhou_little_maid:gui/sprites/maid_tank";
+const TANK_IN:[f32;4]=[149.5,42.,25.5,25.5];
+const TANK_OUT:[f32;4]=[149.5,100.5,25.5,25.5];
+const TANK_FILL:[f32;4]=[209.5,54.,43.5,75.];
+fn gauge_height(water:i32,cap:i32)->f32{
+ TANK_FILL[3]*water.clamp(0,cap.max(1)) as f32/cap.max(1) as f32
+}
 fn draw_tank(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,mouse:[f32;2]){
  panel(d,l,[1.,1.,336.,230.]);
  label(d,l,8.,7.,"水箱背包",0xff404040);
- let water=status_int(host,menu,"water").max(0);
  let cap=status_int(host,menu,"cap").max(1);
- let tank=[150.,44.,70.,110.];
- rect(d,l,tank,0xff8b8b8b);
- let h=tank[3]*water as f32/cap as f32;
- if h>0. {rect(d,l,[tank[0],tank[1]+tank[3]-h,tank[2],h],0xff3f76e4);}
- label(d,l,154.,160.,&format!("{} / {} mB",water,cap),0xff404040);
- label(d,l,230.,48.,"泡在水里每 0.5 秒",0xff404040);
- label(d,l,230.,62.,"自动补水 250 mB。",0xff404040);
- label(d,l,230.,84.,"灭火模式手持空手",0xff404040);
- label(d,l,230.,98.,"也能熄火，",0xff404040);
- label(d,l,230.,112.,"每次消耗 100 mB。",0xff404040);
+ let water=status_int(host,menu,"water").clamp(0,cap);
+ let selected=status_int(host,menu,"selected");
+ let _=d.sprite(TANK_ATLAS,[68.,58.,92.,70.],l.r(139.,33.,138.,105.),None);
+ let h=gauge_height(water,cap);
+ if h>0.{rect(d,l,[TANK_FILL[0],TANK_FILL[1]+TANK_FILL[3]-h,TANK_FILL[2],h],0xff3f76e4);}
+ // Exact source gauge overlay retains graduation marks.
+ let _=d.sprite(TANK_ATLAS,[165.,0.,34.,50.],l.r(205.,48.,51.,75.),None);
+ for (r,item) in [(TANK_IN,"minecraft:water_bucket"),(TANK_OUT,"minecraft:bucket")]{
+  slot(d,l,r,false,l.hit(mouse,r));icon(host,d,l,item,r[0]+4.,r[1]+4.,r[2]-8.);
+ }
+ label(d,l,8.,35.,"先选择下方水桶",0xff404040);
+ label(d,l,8.,52.,"再点上方槽存水",0xff404040);
+ label(d,l,8.,69.,"空桶点下方取水",0xff404040);
+ label(d,l,8.,91.,"每次 1000 mB",0xff404040);
+ label(d,l,8.,108.,"满水或背包满时停止",0xff606060);
+ label(d,l,205.,139.,&format!("{water}/{cap} mB"),0xff404040);
  button(d,l,BACK_BTN,l.hit(mouse,BACK_BTN),false,true);
  label(d,l,26.,206.,"返回",0xffffffff);
- label(d,l,150.,206.,"下方是玩家物品",0xff606060);
  for i in 54..90{
   let Some(r)=slot_rect(i)else{continue};
-  slot(d,l,r,false,l.hit(mouse,r));
+  slot(d,l,r,false,l.hit(mouse,r)||selected==i as i32);
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
+  if selected==i as i32{let [x,y,w,h]=r;for edge in [[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]]{rect(d,l,edge,0xffffff40);}}
+ }
+}
+#[test]fn tank_source_crop_and_scaled_touch_targets(){
+ assert_eq!(gauge_height(0,10000),0.);assert_eq!(gauge_height(5000,10000),37.5);assert_eq!(gauge_height(10000,10000),75.);
+ assert_eq!(gauge_height(12000,10000),75.);assert_eq!(gauge_height(-1,10000),0.);
+ for size in [[338.,232.],[480.,270.],[180.,130.]]{
+  let l=Layout::new(size);
+  for r in [TANK_IN,TANK_OUT]{let a=l.r(r[0],r[1],r[2],r[3]);assert!(l.hit([a[0]+a[2]/2.,a[1]+a[3]/2.],r));}
+  assert!(TANK_IN[1]+TANK_IN[3]<TANK_OUT[1]);assert!(TANK_OUT[1]+TANK_OUT[3]<159.);
  }
 }
 
@@ -480,6 +504,11 @@ fn press_at(menu:MenuRef,l:Layout,page:&mut usize,mouse:[f32;2],button:i32,view:
     }
     2=>{
      for (r,i) in [(OVEN_IN,0usize),(OVEN_FUEL,1),(OVEN_OUT,2)] {
+      if l.hit(mouse,r){queue(menu,Action::Click(i,false));return Flow::Cancel}
+     }
+    }
+    3=>{
+     for (r,i) in [(TANK_IN,0usize),(TANK_OUT,1)]{
       if l.hit(mouse,r){queue(menu,Action::Click(i,false));return Flow::Cancel}
      }
     }

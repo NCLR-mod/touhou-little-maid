@@ -320,6 +320,9 @@ fn may_remove(data:&StackList<ItemResource>,index:usize)->bool{
 /// The menu cursor is deliberately not used, since its client and server copies may differ.
 pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRef,page:usize,bag_page:usize,selected:Option<usize>,index:usize,view:usize,right:bool)->Option<usize>{
  let id=e.id();
+ if view==3&&index<2 {
+  return if !right&&selected.is_some_and(|i|tank_bucket_transfer(host,uuid,e,i,index==0)){None}else{selected};
+ }
  let Ok(mut data)=storage(host,id)else{return selected};
  let pack=peek(&data,PACK_INDEX);
  let cap=pack.as_ref().map_or(9,|s|capacity(host,s));
@@ -369,6 +372,96 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
   if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("transfer_failed"));}
   Some(from)
  }else if new_a.is_some()&&new_b.as_ref().is_some_and(|v|ItemResource::of(stack).matches(v))&&!b.as_ref().is_some_and(|v|!ItemResource::of(stack).matches(v)){Some(from)}else{None}
+}
+
+// Touch adapter for the source tank's two one-item bucket slots. The player
+// selects a real inventory bucket and taps the transfer control; output is
+// returned to the same slot or a free native player slot, never synthesized
+// in the fake container. Only water is currently supported by this port.
+fn tank_bucket_transfer(host:&mut dyn ServerHost,uuid:u128,e:EntityRef,selected:usize,fill:bool)->bool{
+ use super::maid_tank::{self,WATER};
+ let id=e.id();
+ let Some(slot)=tank_player_slot(selected)else{return false};
+ if !maid_tank::has_tank(host,id){return false}
+ let Some(source)=tank_read(host,uuid,slot)else{return false};
+ let (from,to)=if fill{("minecraft:water_bucket","minecraft:bucket")}else{("minecraft:bucket","minecraft:water_bucket")};
+ let Some(from_key)=Identifier::parse_namespaced(from).and_then(|i|host.item_key(&i))else{return false};
+ let Some(to_key)=Identifier::parse_namespaced(to).and_then(|i|host.item_key(&i))else{return false};
+ // Reject stacks with custom components instead of silently destroying them.
+ if source.count()==0||!ItemResource::of(&ItemStack::of(from_key)).matches(&source){return false}
+ let holder=Holder::Entity(id);
+ let Ok(saved)=WATER.get_existing(host,holder)else{return false};
+ let Some(next)=maid_tank::bucket_plan(saved.unwrap_or(0),fill)else{return false};
+ let dest=if source.count()==1{slot}else{
+  let Some(free)=(0..36).find(|i|*i!=slot&&tank_read(host,uuid,*i).is_none())else{return false};free
+ };
+ let src=ItemPlace::Strict(Box::new(ItemPlace::PlayerSlot{player:uuid,slot}));
+ let dst=ItemPlace::Strict(Box::new(ItemPlace::PlayerSlot{player:uuid,slot:dest}));
+ let rest=with_count(&source,source.count()-1);
+ let output=ItemStack::of(to_key);
+ let result=host.transaction(|h,tx|{
+  if !maid_tank::has_tank(h,id)||WATER.get_existing(h,holder).map_err(|_|())?!=saved{return Err(())}
+  if !same(&tank_read(h,uuid,slot),&Some(source.clone()))||
+      (dest!=slot&&tank_read(h,uuid,dest).is_some()){return Err(())}
+  if src.extract(h,tx,&ItemResource::of(&source),1)!=1||!same(&tank_read(h,uuid,slot),&rest){return Err(())}
+  if dst.insert(h,tx,&ItemResource::of(&output),1)!=1||!same(&tank_read(h,uuid,dest),&Some(output.clone())){return Err(())}
+  if dest!=slot&&!same(&tank_read(h,uuid,slot),&rest){return Err(())}
+  WATER.set(h,holder,next).map_err(|_|())?;
+  if WATER.get_existing(h,holder).map_err(|_|())?!=Some(next){return Err(())}
+  Ok::<(),()>(())
+ });
+ if result.is_err(){if let Some(p)=host.player(uuid){let _=p.action_bar(host,ui("transfer_failed"));}}
+ result.is_ok()
+}
+fn tank_read(h:&mut dyn ServerHost,uuid:u128,slot:i32)->Option<ItemStack>{
+ if !(0..36).contains(&slot){return None}
+ ItemPlace::PlayerSlot{player:uuid,slot}.stack(h)
+}
+fn tank_player_slot(i:usize)->Option<i32>{
+ match i{54..=80=>Some((i-54+9) as i32),81..=89=>Some((i-81) as i32),_=>None}
+}
+#[test]fn tank_click_targets_only_native_player_inventory(){
+ assert_eq!(tank_player_slot(54),Some(9));assert_eq!(tank_player_slot(80),Some(35));
+ assert_eq!(tank_player_slot(81),Some(0));assert_eq!(tank_player_slot(89),Some(8));
+ assert!((0..54).all(|i|tank_player_slot(i).is_none()));assert_eq!(tank_player_slot(90),None);
+ let mut slots=(54..90).map(|i|tank_player_slot(i).unwrap()).collect::<Vec<_>>();
+ slots.sort();assert_eq!(slots,(0..36).collect::<Vec<_>>());
+}
+
+#[test]fn tank_actual_native_bucket_transaction(){
+ use mod_api::prelude::{ItemsHost,EntitiesHost};
+ let mut h=mod_api::testing::FakeHost::new();
+ let names=["minecraft:water_bucket","minecraft:bucket","touhou_little_maid:tank_backpack","minecraft:stone"];
+ let ids=names.map(|s|Identifier::parse_namespaced(s).unwrap());
+ h.registries.resolve_items(ids.clone()).unwrap();
+ let [water,empty,pack,stone]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+ h.join(1,10).slots.insert(0,water.clone());
+ h.level.entity(20,"minecraft:wandering_trader");
+ let e=h.entity(20).unwrap();
+ let mut bag=vec![None;PACK_INDEX+1];bag[PACK_INDEX]=Some((ItemResource::of(&pack),1));
+ let holder=Holder::Entity(20);let saved=encode_bag(&h,&bag).unwrap();RAW_BAG.set(&mut h.attachments,holder,saved).unwrap();
+ assert!(tank_bucket_transfer(&mut h,1,e,81,true));
+ assert_eq!(super::maid_tank::water(&mut h,20),1000);
+ assert_eq!(h.players.get(1).unwrap().slots.get(&0),Some(&empty));
+ assert!(tank_bucket_transfer(&mut h,1,e,81,false));
+ assert_eq!(super::maid_tank::water(&mut h,20),0);
+ assert_eq!(h.players.get(1).unwrap().slots.get(&0),Some(&water));
+ // Full tank and unsupported items cannot consume inventory.
+ super::maid_tank::WATER.set(&mut h.attachments,holder,10000).unwrap();
+ assert!(!tank_bucket_transfer(&mut h,1,e,81,true));
+ assert_eq!(h.players.get(1).unwrap().slots.get(&0),Some(&water));
+ let mut two=empty.clone();two.set_count(2).unwrap();
+ h.join(1,10).slots.insert(0,two.clone());
+ for i in 1..36{h.join(1,10).slots.insert(i,stone.clone());}
+ assert!(!tank_bucket_transfer(&mut h,1,e,81,false));
+ assert_eq!(h.players.get(1).unwrap().slots.get(&0),Some(&two));
+ assert_eq!(super::maid_tank::water(&mut h,20),10000);
+ h.join(1,10).slots.remove(&5);
+ assert!(tank_bucket_transfer(&mut h,1,e,81,false));
+ assert_eq!(h.players.get(1).unwrap().slots.get(&0),Some(&empty));
+ assert_eq!(h.players.get(1).unwrap().slots.get(&5),Some(&water));
+ assert_eq!(super::maid_tank::water(&mut h,20),9000);
+ assert!(h.players.get(1).unwrap().given.is_empty());
 }
 fn deposit_count(source:u32,dest:u32,capacity:u32,right:bool)->Option<u32>{
  let n=source.min(capacity.saturating_sub(dest)).min(if right{1}else{u32::MAX});(n>0).then_some(n)
