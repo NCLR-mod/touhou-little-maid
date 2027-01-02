@@ -299,6 +299,8 @@ fn max_for(host:&dyn Host,s:&Slot,stack:&ItemStack)->u32{
  let resource=ItemResource::of(stack);
  let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){Some(Tag::Int(x))=>x.max(1) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64)};
  match s{
+ Slot::Bag(i) if *i==super::maid_oven::OUT=>0,
+ Slot::Bag(i) if *i==super::maid_oven::FUEL=>max.min(super::maid_oven::fuel_capacity(host,stack)),
  Slot::Bag(i) if *i==PACK_INDEX=>if capacity(host,stack)>0{1}else{0},
  Slot::Bag(i) if (BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(i)=>if bauble(host,stack){1}else{0},
  Slot::Place(ItemPlace::Equipment{slot,..})=>match slot{
@@ -356,6 +358,12 @@ pub fn select_or_move(host:&mut dyn ServerHost,uuid:u128,menu:MenuRef,e:EntityRe
  let result=host.transaction(|h,tx|{
   write(h,tx,&mut data,&src,&a,&new_a)?;
   write(h,tx,&mut data,&dst,&b,&new_b)?;
+  if matches!(src,Slot::Bag(i) if i==super::maid_oven::INPUT){
+   super::maid_oven::input_changed(h,id,a.as_ref(),new_a.as_ref()).map_err(|_|())?;
+  }
+  if matches!(dst,Slot::Bag(i) if i==super::maid_oven::INPUT){
+   super::maid_oven::input_changed(h,id,b.as_ref(),new_b.as_ref()).map_err(|_|())?;
+  }
   if matches!(src,Slot::Bag(_))||matches!(dst,Slot::Bag(_)){
    BAG.set(h,Holder::Entity(id),data).map_err(|_|())?;
   }
@@ -1574,4 +1582,18 @@ pub fn wireless_tick(h:&mut dyn ServerHost,e:EntityRef,level:LevelRef){
  let d=FAVOR_CD.get_existing(&mut h as &mut dyn ServerHost,holder).unwrap().unwrap();
  assert_eq!(d.get(&"on_home_meal".into()),Some(&Tag::Int(22800)));
  assert_eq!(d.get(&"meal".into()),Some(&Tag::Int(2400)));
+}
+
+#[test]fn furnace_native_slot_restrictions(){
+ use mod_api::prelude::ItemsHost;
+ let mut h=mod_api::testing::FakeHost::new();
+ let ids=["minecraft:bucket","minecraft:stone"].map(|s|Identifier::parse_namespaced(s).unwrap());
+ h.registries.resolve_items(ids.clone()).unwrap();
+ let [mut bucket,stone]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+ assert_eq!(super::maid_oven::fuel_capacity(&h,&bucket),1);
+ assert!(accepts(&h,&Slot::Bag(super::maid_oven::FUEL),&bucket));
+ bucket.set_count(2).unwrap();
+ assert!(!accepts(&h,&Slot::Bag(super::maid_oven::FUEL),&bucket));
+ assert!(!accepts(&h,&Slot::Bag(super::maid_oven::OUT),&stone));
+ assert_eq!(max_for(&h,&Slot::Bag(super::maid_oven::OUT),&stone),0);
 }

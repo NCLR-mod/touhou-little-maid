@@ -765,7 +765,14 @@ impl Hooks for MaidPort {
         for entity in entities.iter().copied() {
             if host.entity(entity.id())!=Some(entity) { maid_follow::forget_beg(entity.id());maid_joy::forget(entity.id());maid_pickup::forget(entity.id());maid_snack::forget(entity.id());melee::forget(entity.id());maid_animals::forget_heal_meal(host,entity.id());self.maids.lock().unwrap_or_else(|e|e.into_inner()).remove(&entity.id());continue; }
             if host.living(entity).and_then(|l|l.alive(host))!=Some(true){maid_follow::cancel_beg(host,entity);continue;}
-            maid_oven::tick(host,event.level,entity.id(),10);
+            if maid_oven::tick(host,event.level,entity.id(),10){
+                for (uuid,session) in &active{
+                    if session.entity==entity&&session.view==2&&valid_menu(host,*uuid,*session){
+                        let items=maid_inventory::items(host,entity,*uuid,session.page,session.bag_page,session.selected,session.view);
+                        let _=host.menu_set_items(*uuid,session.window,items);
+                    }
+                }
+            }
             maid_tank::tick(host,event.level,entity);
             maid_inventory::favor_tick(host,entity);
             maid_inventory::sync_armor(host,entity);

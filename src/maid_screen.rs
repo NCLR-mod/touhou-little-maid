@@ -362,9 +362,9 @@ fn draw_craft(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,
  }
 }
 
-const OVEN_IN:[f32;4]=[176.,50.,22.,22.];
-const OVEN_FUEL:[f32;4]=[176.,104.,22.,22.];
-const OVEN_OUT:[f32;4]=[246.,72.,24.,24.];
+const OVEN_IN:[f32;4]=[175.,41.5,24.,24.];
+const OVEN_FUEL:[f32;4]=[175.,100.5,24.,24.];
+const OVEN_OUT:[f32;4]=[265.,71.5,24.,24.];
 fn status_int(host:&dyn ClientHost,menu:MenuRef,key:&str)->i32{
  let status=menu.slot(host,inv::STATUS).flatten();
  status.as_ref().and_then(|s|inv::status_data(host,s,key)).unwrap_or(0)
@@ -373,18 +373,18 @@ fn draw_oven(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,m
  panel(d,l,[1.,1.,336.,230.]);
  label(d,l,8.,7.,"熔炉背包",0xff404040);
  let prog=status_int(host,menu,"prog");let flame=status_int(host,menu,"flame");
- // 火焰：从底部往上点亮。
- rect(d,l,[206.,58.,12.,36.],0xff8b8b8b);
- if flame>0 {let h=36.*flame as f32/1000.;rect(d,l,[206.,58.+36.-h,12.,h],0xffff9b30);}
- label(d,l,198.,96.,"燃料",0xff404040);
- // 进度箭头：左右填充。
- rect(d,l,[204.,84.,36.,8.],0xff8b8b8b);
- if prog>0 {rect(d,l,[204.,84.,36.*prog as f32/1000.,8.],0xffffffff);}
- label(d,l,168.,30.,"输入",0xff404040);
- label(d,l,168.,96.,"燃料",0xff404040);
- label(d,l,240.,100.,"产出",0xff404040);
+ // Original lower panel (source y=58 below extra bag slots).
+ const ATLAS:&str="touhou_little_maid:gui/sprites/maid_furnace";
+ let _=d.sprite(ATLAS,[68.,58.,92.,70.],l.r(163.,31.,138.,105.),None);
+ let f=(flame.clamp(0,1000)*13/1000).min(12);
+ if flame>0{let height=(f+1) as f32;
+  let _=d.sprite(ATLAS,[165.,(12-f) as f32,14.,height],l.r(175.,73.+(12-f) as f32*1.5,21.,height*1.5),None);
+ }
+ let a=(prog.clamp(0,1000)*24/1000+1) as f32;
+ let _=d.sprite(ATLAS,[165.,14.,a,16.],l.r(209.5,70.,a*1.5,24.),None);
+ let selected=status_int(host,menu,"selected");
  for (r,i) in [(OVEN_IN,0usize),(OVEN_FUEL,1),(OVEN_OUT,2)]{
-  slot(d,l,r,false,l.hit(mouse,r));
+  slot(d,l,r,false,l.hit(mouse,r)||selected==i as i32);
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
  }
  let running=if prog>0{"正在烧炼"}else{"待机"};
@@ -394,7 +394,7 @@ fn draw_oven(host:&dyn ClientHost,d:&mut dyn DrawContext,l:Layout,menu:MenuRef,m
  label(d,l,150.,206.,"下方是玩家物品",0xff606060);
  for i in 54..90{
   let Some(r)=slot_rect(i)else{continue};
-  slot(d,l,r,false,l.hit(mouse,r));
+  slot(d,l,r,false,l.hit(mouse,r)||selected==i as i32);
   if let Some(s)=menu.slot(host,i).flatten(){stack(d,l,&s,r);}
  }
 }
