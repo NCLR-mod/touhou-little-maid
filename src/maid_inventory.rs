@@ -406,6 +406,7 @@ fn max_for(host:&dyn Host,s:&Slot,stack:&ItemStack)->u32{
  let resource=ItemResource::of(stack);
  let max=match resource.value(host,&ComponentId::new("minecraft:max_stack_size").unwrap()){Some(Tag::Int(x))=>x.max(1) as u32,_=>host.max_stack_size(stack.item()).unwrap_or(64)};
  match s{
+ Slot::Bag(i) if (*i<36||(EXTRA_BAG_START..EXTRA_BAG_START+9).contains(i))&&!super::maid_bag_rules::allows(host,stack)=>0,
  Slot::Bag(i) if *i==super::maid_oven::OUT=>0,
  Slot::Bag(i) if *i==super::maid_oven::FUEL=>max.min(super::maid_oven::fuel_capacity(host,stack)),
  Slot::Bag(i) if *i==PACK_INDEX=>if capacity(host,stack)>0{1}else{0},
@@ -671,6 +672,7 @@ pub fn quick_move(host:&mut dyn ServerHost,uuid:u128,_menu:MenuRef,e:EntityRef,p
 pub fn deposit_held(h:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->bool{
  let place=ItemPlace::PlayerHand{player:p.uuid(),hand};
  let Some(stack)=place.stack(h)else{return false};
+ if !super::maid_bag_rules::allows(h,&stack){let _=p.action_bar(h,ui("transfer_failed"));return true}
  let Ok(mut data)=storage(h,e.id())else{return false};
  let cap=local_capacity(h,&data);let r=ItemResource::of(&stack);
  let max=match r.value(h,&ComponentId::new("minecraft:max_stack_size").unwrap()){Some(Tag::Int(i))=>i.clamp(1,64)as u32,_=>h.max_stack_size(stack.item()).unwrap_or(64).min(64)};
@@ -1219,6 +1221,7 @@ pub fn apply_jizo(host:&mut dyn ServerHost,e:EntityRef,p:PlayerRef,hand:Hand)->b
 
 /// Simulate an exact-component insertion without modifying the world.
 pub(crate) fn pickup_plan(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack)->Option<(StackList<ItemResource>,u32)>{
+ if !super::maid_bag_rules::allows(host,stack){return None}
  let cap=local_capacity(host,data);
  let resource=ItemResource::of(stack);
  let mut next=data.clone();
@@ -1229,10 +1232,7 @@ pub(crate) fn pickup_candidate(host:&mut dyn ServerHost,e:EntityRef)->Option<Ite
  let Some(item)=host.item_entity(e)else{return arrow_candidate(host,e)};
  if item.pickup_delay(host).is_none_or(|n|n>0)||item.target(host).is_some(){return None}
  let stack=item.stack(host)?;
- // Vanilla shulker boxes cannot fit inside container items in the source.
- let id=stack.item().id(host);
- if is_fairy_power(host,&stack){return None}
- if id=="minecraft:shulker_box"||id.starts_with("minecraft:")&&id.ends_with("_shulker_box"){return None}
+ if is_fairy_power(host,&stack)||!super::maid_bag_rules::allows(host,&stack){return None}
  Some(stack)
 }
 fn arrow_candidate(h:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
@@ -1245,9 +1245,10 @@ fn arrow_candidate(h:&mut dyn ServerHost,e:EntityRef)->Option<ItemStack>{
  if !xp::arrow_ready(shake,matches!(data.get(&"inGround".into()),Some(Tag::Byte(1))),e.no_physics(h)==Some(true)){return None}
  let Tag::Compound(saved)=data.get(&"item".into())? else{return None};
  let stack=ItemStack::from_nbt(h,saved)?;
- (stack.count()==1).then_some(stack)
+ (stack.count()==1&&super::maid_bag_rules::allows(h,&stack)).then_some(stack)
 }
 pub(crate) fn pickup_fits(host:&dyn ServerHost,data:&StackList<ItemResource>,stack:&ItemStack)->bool{
+ if !super::maid_bag_rules::allows(host,stack){return false}
  let cap=local_capacity(host,data);let max=stack_limit(host,stack);
  bag_indices(cap).any(|i|match data.get(i).and_then(Option::as_ref){
   None=>true,Some((r,n))=>*n<max&&r.matches(stack)
@@ -1674,6 +1675,7 @@ fn insert_local<R:Clone>(data:&mut Vec<Option<(R,u32)>>,cap:usize,resource:&R,co
 }
 // Craft output and returned ingredients use the same component-aware stack limits.
 pub(crate) fn insert_craft_stack(host:&dyn Host,data:&mut StackList<ItemResource>,cap:usize,stack:&ItemStack)->bool{
+ if !super::maid_bag_rules::allows(host,stack){return false}
  let resource=ItemResource::of(stack);
  insert_local(data,cap,&resource,stack.count(),stack_limit(host,stack),|r|r.matches(stack))==0
 }
@@ -1704,6 +1706,7 @@ pub fn storage_unchanged(a:&StackList<ItemResource>,b:&StackList<ItemResource>)-
  })
 }
 pub fn plan_local_exchange(host:&dyn Host,data:&StackList<ItemResource>,stack:&ItemStack,cost:Option<&str>)->Option<StackList<ItemResource>>{
+ if !super::maid_bag_rules::allows(host,stack){return None}
  let cap=local_capacity(host,data);
  let cost=match cost{
   Some(name)=>Some(bag_indices(cap).find(|&i|peek(data,i).is_some_and(|s|s.item().id(host)==name))?),
@@ -1714,6 +1717,7 @@ pub fn plan_local_exchange(host:&dyn Host,data:&StackList<ItemResource>,stack:&I
 }
 /// Store harvested items in the equipped backpack, returning any overflow.
 pub fn store_loot(host:&mut dyn ServerHost,e:EntityRef,stack:ItemStack)->Option<ItemStack> {
+ if !super::maid_bag_rules::allows(host,&stack){return Some(stack)}
  let Ok(mut data)=storage(host,e.id())else{return Some(stack)};
  let cap=peek(&data,PACK_INDEX).as_ref().map_or(9,|s|storage_capacity(host,s));
  if cap==0{return Some(stack)}
@@ -2184,3 +2188,38 @@ mod pack_exchange_tests{
  let all_cursed=vec![Some((ItemResource::of(&cursed),1))];let (none,vanished)=death_storage_stacks(&all_cursed,None,true,pred);assert!(none.is_empty()&&vanished);
 }
 
+#[test]
+fn vanilla_box_insertion_uses_local_bag_rules_without_deleting_legacy_items(){
+ use mod_api::prelude::{ItemsHost,EntitiesHost};
+ let mut h=mod_api::testing::FakeHost::new();
+ let ids=["minecraft:stone","minecraft:shulker_box","minecraft:purple_shulker_box"]
+  .map(|s|Identifier::parse_namespaced(s).unwrap());
+ h.registries.resolve_items(ids.clone()).unwrap();
+ let [stone,box_item,purple]=ids.map(|i|ItemStack::of(h.item_key(&i).unwrap()));
+ h.level.entity(20,"minecraft:wandering_trader");
+ let e=h.entity(20).unwrap();
+ let mut legacy=vec![None;109];
+ legacy[0]=Some((ItemResource::of(&box_item),1));
+ legacy[100]=Some((ItemResource::of(&purple),1));
+ let holder=Holder::Entity(20);
+ let saved=encode_bag(&h,&legacy).unwrap();
+ RAW_BAG.set(&mut h.attachments,holder,saved).unwrap();
+ for blocked in [&box_item,&purple]{
+  for i in [0,8,35,100,108]{assert_eq!(max_for(&h,&Slot::Bag(i),blocked),0);}
+  assert!(!pickup_fits(&h,&legacy,blocked));
+  assert!(pickup_plan(&h,&legacy,blocked).is_none());
+  assert!(plan_local_exchange(&h,&legacy,blocked,None).is_none());
+  let mut next=legacy.clone();
+  assert!(!insert_craft_stack(&h,&mut next,45,blocked));
+  assert!(storage_unchanged(&legacy,&next));
+  assert_eq!(store_loot(&mut h,e,blocked.clone()),Some(blocked.clone()));
+ }
+ assert!(storage_unchanged(&legacy,&storage(&mut h,20).unwrap()));
+ assert!(max_for(&h,&Slot::Bag(1),&stone)>0);
+ assert!(pickup_fits(&h,&legacy,&stone));
+ assert!(pickup_plan(&h,&legacy,&stone).is_some());
+ // Existing contents are still visible and may be removed; ordinary
+ // player slots and the owner's ender chest are not maid bag cells.
+ assert_eq!(peek(&legacy,0),Some(box_item.clone()));
+ assert!(max_for(&h,&Slot::Place(ItemPlace::PlayerSlot{player:1,slot:0}),&box_item)>0);
+}

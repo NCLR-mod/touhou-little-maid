@@ -32,6 +32,7 @@ mod maid_panic;
 mod maid_swim;
 mod maid_recovery;
 mod maid_inventory;
+mod maid_bag_rules;
 mod maid_screen;
 mod maid_work;
 mod maid_craft;
@@ -382,6 +383,10 @@ struct MaidPort {
 
 #[mod_api::horizon_mod]
 impl Hooks for MaidPort {
+    fn register_configs(&self,_:HostSide<'_>,event:&mut RegisterConfigsEvent<'_>){maid_bag_rules::register(event);}
+    fn config_loading(&self,side:HostSide<'_>,event:&mut ConfigLoadingEvent<'_>){if matches!(side,HostSide::Server(_)){maid_bag_rules::load(event.config);}}
+    fn config_reloading(&self,side:HostSide<'_>,event:&mut ConfigReloadingEvent<'_>){if matches!(side,HostSide::Server(_)){maid_bag_rules::reload(event.config);}}
+    fn config_unloading(&self,_:&mut dyn ServerHost,event:&mut ConfigUnloadingEvent<'_>){maid_bag_rules::unload(event.config);}
     fn standalone_models(&self, _: &RegistrationContext, event: &mut StandaloneModelsEvent<'_>) {
         for name in PARTS { event.models.push(format!("touhou_little_maid:maid/{name}")); }
         event.models.extend(rig::names());
