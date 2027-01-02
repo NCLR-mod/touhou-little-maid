@@ -831,11 +831,25 @@ fn death_tank_item(h:&dyn Host,pack:&ItemStack,saved:i32)->Option<ItemStack>{
  let amount=tank::combined_water(tank::payload(h,pack)?,saved)?;
  tank::with_payload(h,pack,Some(amount))
 }
-pub fn drop_storage(host:&mut dyn ServerHost,e:u32,drops:&mut Vec<ItemDrop>,maid_death:bool){
+pub fn drop_storage(host:&mut dyn ServerHost,e:u32,drops:&mut Vec<ItemDrop>,maid_death:bool,vanishing:bool){
  let Some(pos)=host.entity(e).and_then(|r|r.position(host))else{return;};
- drop_storage_at(host,e,pos,drops,maid_death);
+ drop_storage_at(host,e,pos,drops,maid_death,vanishing);
 }
-fn drop_storage_at(host:&mut dyn ServerHost,e:u32,pos:[f64;3],drops:&mut Vec<ItemDrop>,maid_death:bool){
+// The source destroys cursed stacks in the combined maid inventories,
+// before returning its separately equipped backpack and device contents.
+fn combined_death_slot(i:usize)->bool{
+ i<PACK_INDEX||(BAUBLE_INDEX..BAUBLE_INDEX+BAUBLE_COUNT).contains(&i)||(EXTRA_BAG_START..EXTRA_BAG_START+9).contains(&i)
+}
+fn death_storage_stacks(data:&StackList<ItemResource>,equipped_return:Option<&ItemStack>,vanishing:bool,mut cursed:impl FnMut(&ItemStack)->bool)->(Vec<ItemStack>,bool){
+ let mut vanished=false;
+ let held=data.iter().enumerate().filter_map(|(i,v)|{
+  if i==PACK_INDEX{if let Some(pack)=equipped_return{return Some(pack.clone())}}
+  let (r,n)=v.as_ref()?;let stack=r.to_stack(*n)?;
+  if vanishing&&combined_death_slot(i)&&cursed(&stack){vanished=true;None}else{Some(stack)}
+ }).collect();
+ (held,vanished)
+}
+fn drop_storage_at(host:&mut dyn ServerHost,e:u32,pos:[f64;3],drops:&mut Vec<ItemDrop>,maid_death:bool,vanishing:bool){
  let Ok(data)=storage(host,e)else{return};
  let holder=Holder::Entity(e);
  let mut clear_water=false;
@@ -851,11 +865,8 @@ fn drop_storage_at(host:&mut dyn ServerHost,e:u32,pos:[f64;3],drops:&mut Vec<Ite
    }
   }
  }
- let held:Vec<_>=data.iter().enumerate().filter_map(|(i,v)|{
-  if i==PACK_INDEX{if let Some(ref pack)=equipped_return{return Some(pack.clone())}}
-  let (r,n)=v.as_ref()?;r.to_stack(*n)
- }).collect();
- if held.is_empty(){return}
+ let (held,vanished)=death_storage_stacks(&data,equipped_return.as_ref(),maid_death&&vanishing,|stack|super::tombstone::has_unprotected_vanishing(host,stack));
+ if held.is_empty()&&!vanished{return}
  // Clear real owned stacks BEFORE appending to finalized drops. Repeated
  // death/fallback callbacks see no pack and cannot return the water twice.
  // This also covers the native-drop fallback if grave spawn is refused.
@@ -2111,7 +2122,7 @@ mod pack_exchange_tests{
   d[1]=Some((ItemResource::of(&spare),1));
   let raw=encode_bag(&h,&d).unwrap();RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
   tank_api::WATER.set(&mut h.attachments,holder,7500).unwrap();
-  let mut drops=vec![];drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true);
+  let mut drops=vec![];drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true,false);
   assert_eq!(drops.len(),3);
   assert_eq!(drops[0].stack.count(),4);
   assert_eq!(tank_api::payload(&h,&drops[1].stack),Some(1500));
@@ -2122,7 +2133,7 @@ mod pack_exchange_tests{
   assert_eq!(water,7500);
   assert_eq!(tank_api::WATER.get_existing(&mut h.attachments,holder).unwrap(),None);
   assert!(storage(&mut h,20).unwrap().is_empty());
-  drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true);assert_eq!(drops.len(),3);
+  drop_storage_at(&mut h,20,[0.,64.,0.],&mut drops,true,false);assert_eq!(drops.len(),3);
  }
  #[test]fn grave_flattened_slot_and_non_equipped_tank_are_never_augmented(){
   use super::super::maid_tank as tank_api;
@@ -2133,11 +2144,11 @@ mod pack_exchange_tests{
   let d=bag(&filled);let raw=encode_bag(&h,&d).unwrap();
   RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
   tank_api::WATER.set(&mut h.attachments,holder,9000).unwrap();
-  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,false);
+  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,false,false);
   assert_eq!(drops.len(),1);assert_eq!(tank_api::payload(&h,&drops[0].stack),Some(3000));
   let mut d=bag(&small);d[1]=Some((ItemResource::of(&filled),1));let raw=encode_bag(&h,&d).unwrap();
   RAW_BAG.set(&mut h.attachments,holder,raw).unwrap();
-  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,true);
+  let mut drops=vec![];drop_storage_at(&mut h,21,[0.,64.,0.],&mut drops,true,false);
   assert_eq!(drops.len(),2);assert_eq!(tank_api::payload(&h,&drops[0].stack),Some(3000));
  }
  #[test]fn death_tank_payload_boundaries_and_conflicting_legacy_state(){
@@ -2154,3 +2165,22 @@ mod pack_exchange_tests{
   for _ in 0..19{d.tick()}assert!(d.blocked(1,2,false));d.tick();assert!(!d.blocked(1,2,false));assert!(d.maid.is_empty()&&d.player.is_empty());
  }
 }
+
+#[test]fn original_vanishing_filters_combined_inventory_not_pack_or_device(){
+ use mod_api::prelude::ItemsHost;
+ let mut h=mod_api::testing::FakeHost::new();
+ let id=Identifier::parse_namespaced("minecraft:stone").unwrap();h.registries.resolve_items([id.clone()]).unwrap();
+ let plain=ItemStack::of(h.item_key(&id).unwrap());let mut cursed=plain.clone();
+ cursed.set_components([("minecraft:enchantments".into(),Tag::Compound([("minecraft:vanishing_curse".into(),Tag::Int(1))].into()))].into()).unwrap();
+ let mut d=vec![None;213];
+ for i in [0,35,36,37,66,100,108,200,210,212]{d[i]=Some((ItemResource::of(&cursed),1));}
+ d[1]=Some((ItemResource::of(&plain),3));
+ let pred=|s:&ItemStack|super::tombstone::vanishes_with_tag(s,Some(false));
+ let (kept,vanished)=death_storage_stacks(&d,None,true,pred);
+ assert!(vanished);assert_eq!(kept.len(),5);assert_eq!(kept[0].count(),3);
+ assert!(kept[1..].iter().all(|s|super::tombstone::vanishes_with_tag(s,Some(false))));
+ let (all,vanished)=death_storage_stacks(&d,None,false,pred);assert!(!vanished);assert_eq!(all.len(),11);
+ let (protected,vanished)=death_storage_stacks(&d,None,true,|s|super::tombstone::vanishes_with_tag(s,Some(true)));assert!(!vanished);assert_eq!(protected.len(),11);
+ let all_cursed=vec![Some((ItemResource::of(&cursed),1))];let (none,vanished)=death_storage_stacks(&all_cursed,None,true,pred);assert!(none.is_empty()&&vanished);
+}
+
